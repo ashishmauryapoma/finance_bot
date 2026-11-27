@@ -302,7 +302,6 @@ async def detect_goal_deposit(text: str) -> dict | None:
             config=types.GenerateContentConfig(
                 system_instruction=GOAL_DETECT_PROMPT,
                 response_mime_type="application/json",
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
                 max_output_tokens=200,
             ),
         )
@@ -345,7 +344,6 @@ async def extract_transaction(text: str) -> dict | None:
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 response_mime_type="application/json",
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
                 max_output_tokens=300,
             ),
         )
