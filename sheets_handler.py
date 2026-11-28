@@ -37,8 +37,13 @@ EXPENSE_FG       = {"red": 0.741, "green": 0.149, "blue": 0.133}   # red
 
 _client      = None
 _spreadsheet = None
-_txn_sheet   = None
-_goal_sheet  = None
+# NOTE: We intentionally do NOT cache worksheet objects (_txn_sheet / _goal_sheet).
+# Caching a gspread Worksheet only caches the Python object — subsequent calls to
+# ws.get_all_values() on the same object still go to the network, BUT the object's
+# internal row-count / meta state can lag behind actual sheet edits (including edits
+# made directly in the Google Sheets UI).  Fetching a fresh worksheet reference via
+# ss.worksheet() on every operation is cheap (single HTTP call) and guarantees we
+# always see the current sheet state.
 
 
 def _connect():
@@ -133,19 +138,25 @@ def _freeze_request(sheet_id: int, rows: int = 1, cols: int = 0):
 
 
 def _get_txn_sheet():
-    global _txn_sheet
-    if _txn_sheet:
-        return _txn_sheet
-
+    """
+    Always returns a fresh worksheet reference so every read reflects the
+    current state of the Google Sheet — including edits made directly in the
+    Sheets UI between bot calls.
+    One-time initialisation (headers + styling) is performed only when the
+    sheet's first row is empty or missing the expected headers.
+    """
     sheet_name = os.getenv("SHEET_NAME", "Transactions")
     ws = _get_or_create(sheet_name)
 
     existing = ws.row_values(1)
     if existing != HEADERS:
-        ws.insert_row(HEADERS, 1)
+        # Sheet is brand-new or headers were wiped — set them up once.
+        if not existing:
+            ws.insert_row(HEADERS, 1)
+        else:
+            ws.update("A1", [HEADERS], value_input_option="RAW")
+        _apply_txn_header_style(ws)
 
-    _apply_txn_header_style(ws)
-    _txn_sheet = ws
     return ws
 
 
@@ -259,7 +270,7 @@ def _style_new_row(ws, row_index: int, row_type: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def append_transaction(row: dict):
-    """Append a transaction row, style it, then refresh the Summary sheet."""
+    """Append a transaction row and style it."""
     ws = _get_txn_sheet()
 
     now_ist = datetime.now(_IST)
@@ -282,7 +293,7 @@ def append_transaction(row: dict):
 
     ws.append_row(values, value_input_option="RAW")
 
-    # Style the new row
+    # Re-fetch row count AFTER the append so the index is accurate.
     all_values  = ws.get_all_values()
     new_row_idx = len(all_values)          # 1-based
     _style_new_row(ws, new_row_idx, row.get("type", "expense"))
@@ -425,35 +436,31 @@ _GOAL_ROW_BG = {"red": 0.965, "green": 0.941, "blue": 0.984}  # light lavender
 
 
 def clear_goal_cache():
-    """Explicitly clear the goal sheet cache to force reload from Google Sheets."""
-    global _goal_sheet
-    _goal_sheet = None
+    """No-op kept for backward compatibility. Caching is no longer used."""
+    pass
 
 
 def _get_goal_sheet():
-    global _goal_sheet
-    if _goal_sheet:
-        return _goal_sheet
-
+    """
+    Always returns a fresh worksheet reference.  One-time initialisation
+    (headers + column migration) is only performed when needed.
+    """
     ws = _get_or_create("Goals", rows=1000, cols=10)
 
     existing = ws.row_values(1)
-    
-    # If sheet is empty or headers don't match, initialize with proper headers
+
+    # If sheet is empty or headers don't match, initialise with proper headers
     if not existing or existing != GOAL_HEADERS:
         ws.clear()
         ws.update("A1", [GOAL_HEADERS], value_input_option="RAW")
         _style_goal_header(ws)
     else:
-        # Verify all 7 columns are present in existing data
-        # If LastModified column (column 7) is missing, initialize it for existing rows
+        # Back-fill missing LastModified column for rows written by an older version
         all_rows = ws.get_all_values()
-        if len(all_rows) > 1:  # Has data beyond header
+        if len(all_rows) > 1:
             needs_update = False
             for i, row in enumerate(all_rows[1:], start=2):
-                # Pad row if it doesn't have all 7 columns
                 if len(row) < len(GOAL_HEADERS):
-                    # For missing LastModified column, use Created timestamp (column 5)
                     created_timestamp = row[4] if len(row) > 4 else ""
                     while len(row) < len(GOAL_HEADERS):
                         row.append(created_timestamp if len(row) == 6 else "")
@@ -462,7 +469,6 @@ def _get_goal_sheet():
             if needs_update:
                 _style_goal_header(ws)
 
-    _goal_sheet = ws
     return ws
 
 
@@ -682,7 +688,6 @@ def create_goal(name: str, target: float, deadline: str = "") -> dict:
     Multiple goals are supported — no replacement.
     Returns the newly created goal dict.
     """
-    global _goal_sheet
     ws      = _get_goal_sheet()
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
 
@@ -697,75 +702,70 @@ def create_goal(name: str, target: float, deadline: str = "") -> dict:
     ]
 
     ws.append_row(row, value_input_option="RAW")
-    
-    _goal_sheet = None  # invalidate cache
-    
-    # Style the new row
+
+    # Style the new row (re-fetch count after append)
     all_rows = ws.get_all_values()
     new_row_idx = len(all_rows)
     _style_goal_data_rows(ws, start_row=new_row_idx, end_row=new_row_idx + 1)
-    
+
     return get_goal_by_name(name) or dict(zip(GOAL_HEADERS, row))
 
 
 def add_to_goal(goal_name: str, amount: float, username: str = "goal") -> tuple[dict | None, bool]:
     """
     Add amount toward a specific goal's Saved total (by goal name).
-    
+
     - Only accepts deposits up to the remaining amount needed (target - saved).
     - Logs every deposit as a 'Goal Saving' expense transaction.
-    - On completion, marks status as "completed" but does NOT auto-book income.
-    
+    - On completion, marks status as "completed".
+
     Returns (updated_goal_dict, just_completed).
     Returns (None, False) if goal not found or already completed.
     """
-    global _goal_sheet
     ws = _get_goal_sheet()
-    
+
     goal = get_goal_by_name(goal_name)
     if not goal:
         return None, False
-    
+
     status = goal.get("Status", "").strip().lower()
     if status != "active":
         return None, False
-    
+
     prev_saved = float(goal.get("Saved", 0))
     target     = float(goal.get("Target", 0))
-    
+
     # Cap the deposit at the remaining amount needed
     remaining = round(target - prev_saved, 2)
     deposit   = round(min(amount, remaining), 2)
     new_saved = round(prev_saved + deposit, 2)
-    
+
     all_rows = ws.get_all_values()
     goal_row_idx = None
-    
+
     for i, row in enumerate(all_rows[1:], start=2):  # start from row 2
         if len(row) > 0 and row[0].strip().lower() == goal_name.strip().lower():
             goal_row_idx = i
             break
-    
+
     if goal_row_idx is None:
         return None, False
-    
+
     # Update Saved amount
     ws.update(f"C{goal_row_idx}", [[new_saved]], value_input_option="RAW")
-    
+
     # Update LastModified
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
     ws.update(f"G{goal_row_idx}", [[now_ist]], value_input_option="RAW")
-    
+
     just_completed = new_saved >= target
     if just_completed:
         ws.update(f"F{goal_row_idx}", [["completed"]], value_input_option="RAW")
-    
-    _goal_sheet = None  # invalidate cache
-    
-    now_ist = datetime.now(_IST)
+
+    now_ist_dt = datetime.now(_IST)
     deposit_row = {
-        "date":      now_ist.strftime("%d-%m-%Y"),
-        "timestamp": now_ist.strftime("%I:%M:%S %p"),
+        "date":      now_ist_dt.strftime("%d-%m-%Y"),
+        "timestamp": now_ist_dt.strftime("%I:%M:%S %p"),
         "type":      "expense",
         "category":  "Goal Saving",
         "amount":    deposit,
@@ -773,57 +773,52 @@ def add_to_goal(goal_name: str, amount: float, username: str = "goal") -> tuple[
         "user":      username,
     }
     append_transaction(deposit_row)
-    
-    # Return updated goal
+
+    # Return updated goal dict
     goal["Saved"] = str(new_saved)
     if just_completed:
         goal["Status"] = "completed"
-    goal["LastModified"] = now_ist.strftime("%d-%m-%Y")
-    
+    goal["LastModified"] = now_ist
+
     return goal, just_completed
 
 
 def break_goal(goal_name: str, username: str = "goal") -> bool:
     """
     Delete/break a goal and refund any saved amount to net balance as 'Goal Refund' income.
-    Marks the goal as "deleted" instead of removing the row.
+    Marks the goal row as "deleted" instead of removing it.
     """
-    global _goal_sheet
     ws = _get_goal_sheet()
-    
+
     goal = get_goal_by_name(goal_name)
     if not goal:
         return False
-    
+
     saved = float(goal.get("Saved", 0))
-    
-    # Find and update the goal row
+
+    # Find the goal row
     all_rows = ws.get_all_values()
     goal_row_idx = None
-    
+
     for i, row in enumerate(all_rows[1:], start=2):
         if len(row) > 0 and row[0].strip().lower() == goal_name.strip().lower():
             goal_row_idx = i
             break
-    
+
     if goal_row_idx is None:
         return False
-    
+
     # Mark as deleted
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
     ws.update(f"F{goal_row_idx}", [["deleted"]], value_input_option="RAW")
     ws.update(f"G{goal_row_idx}", [[now_ist]], value_input_option="RAW")
-    
-    # Force cache invalidation by setting global variable to None
-    global _goal_sheet
-    _goal_sheet = None
-    
+
     # If amount was saved, log it as refund income
     if saved > 0:
-        now_ist_full = datetime.now(_IST)
+        now_ist_dt = datetime.now(_IST)
         refund_row = {
-            "date":      now_ist_full.strftime("%d-%m-%Y"),
-            "timestamp": now_ist_full.strftime("%I:%M:%S %p"),
+            "date":      now_ist_dt.strftime("%d-%m-%Y"),
+            "timestamp": now_ist_dt.strftime("%I:%M:%S %p"),
             "type":      "income",
             "category":  "Goal Refund",
             "amount":    round(saved, 2),
@@ -831,5 +826,5 @@ def break_goal(goal_name: str, username: str = "goal") -> bool:
             "user":      username,
         }
         append_transaction(refund_row)
-    
+
     return True
