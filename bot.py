@@ -324,15 +324,19 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         data    = get_balance(user_id)
         net_all = data["net_balance"]
-        total_income   = data.get("all_income", 0)
-        total_expenses = data.get("all_expense", 0)
+        month_income   = data.get("month_income", 0)
+        month_expenses = data.get("month_expense", 0)
+        month_net      = data.get("month_net", 0)
+        month_name     = data.get("month", "")
         icon = "🟢" if net_all >= 0 else "🔴"
 
         msg = (
             f"{icon} *Net Balance: \u20b9{net_all:,.2f}*\n"
             f"{'─' * 32}\n"
-            f"\U0001f4b0 *Total Income:*   \u20b9{total_income:,.2f}\n"
-            f"\U0001f4b8 *Total Expenses:* \u20b9{total_expenses:,.2f}\n"
+            f"*\U0001f4c5 {month_name}*\n"
+            f"\U0001f4b0 *Income:*   \u20b9{month_income:,.2f}\n"
+            f"\U0001f4b8 *Expenses:* \u20b9{month_expenses:,.2f}\n"
+            f"\U0001f4ca *Month Net:* \u20b9{month_net:,.2f}\n"
             f"{'─' * 32}"
         )
         await update.message.reply_text(msg, parse_mode="Markdown")
