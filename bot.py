@@ -324,46 +324,17 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         data    = get_balance(user_id)
         net_all = data["net_balance"]
-        icon    = "🟢" if net_all >= 0 else "🔴"
-        
-        # Gather goal info
-        active_goals = get_active_goals()
-        completed_goals = get_completed_goals()
-        
-        total_locked = sum(float(g.get("Saved", 0)) for g in completed_goals)
-        total_saved_active = sum(float(g.get("Saved", 0)) for g in active_goals)
-        
-        lines = [
-            f"{icon} *Net Balance: ₹{net_all:,.2f}*",
-            f"{'─' * 32}",
-        ]
-        
-        # Active goals breakdown
-        if active_goals:
-            lines.append(f"\n✅ *Active Goals ({len(active_goals)}):*")
-            for goal in active_goals:
-                name = goal.get("Name", "")
-                saved = float(goal.get("Saved", 0))
-                target = float(goal.get("Target", 0))
-                remaining = target - saved
-                pct = (saved / target * 100) if target > 0 else 0
-                lines.append(
-                    f"   • {name}: ₹{saved:,.0f}/₹{target:,.0f} ({pct:.0f}%) — ₹{remaining:,.0f} to go"
-                )
-            lines.append(f"   💰 Total in Active: ₹{total_saved_active:,.2f}")
-        
-        # Completed goals (locked amount)
-        if completed_goals:
-            lines.append(f"\n✨ *Completed Goals ({len(completed_goals)}):*")
-            for goal in completed_goals:
-                name = goal.get("Name", "")
-                saved = float(goal.get("Saved", 0))
-                lines.append(f"   🔒 {name}: ₹{saved:,.2f} (locked)")
-            lines.append(f"   🔐 Total Locked: ₹{total_locked:,.2f}")
-        
-        lines.append(f"\n{'─' * 32}")
-        
-        msg = "\n".join(lines)
+        total_income   = data.get("all_income", 0)
+        total_expenses = data.get("all_expense", 0)
+        icon = "🟢" if net_all >= 0 else "🔴"
+
+        msg = (
+            f"{icon} *Net Balance: \u20b9{net_all:,.2f}*\n"
+            f"{'─' * 32}\n"
+            f"\U0001f4b0 *Total Income:*   \u20b9{total_income:,.2f}\n"
+            f"\U0001f4b8 *Total Expenses:* \u20b9{total_expenses:,.2f}\n"
+            f"{'─' * 32}"
+        )
         await update.message.reply_text(msg, parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Balance error: {e}")
