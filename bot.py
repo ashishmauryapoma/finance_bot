@@ -333,7 +333,7 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = (
             f"{icon} *Net Balance: \u20b9{net_all:,.2f}*\n"
             f"{'─' * 32}\n"
-            f"\U0001f4c5 *{month_name}*\n"
+            f"*\U0001f4c5 {month_name}*\n"
             f"\U0001f4b0 *Income:*   \u20b9{month_income:,.2f}\n"
             f"\U0001f4b8 *Expenses:* \u20b9{month_expenses:,.2f}\n"
             f"\U0001f4ca *Month Net:* \u20b9{month_net:,.2f}\n"
