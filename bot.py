@@ -517,28 +517,31 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authenticated(user_id):
         await update.message.reply_text("🔐 Please /start first.")
         return
-    await update.message.reply_text("⏳ Calculating balance...")
     try:
-        data    = get_balance(user_id)
-        net_all = data["net_balance"]
-        month_income   = data.get("month_income", 0)
-        month_expenses = data.get("month_expense", 0)
-        month_net      = data.get("month_net", 0)
-        month_name     = data.get("month", "")
-        icon = "🟢" if net_all >= 0 else "🔴"
+        raw = await asyncio.to_thread(get_all_transactions)
 
-        msg = (
-            f"{icon} *Net Balance: \u20b9{net_all:,.2f}*\n"
-            f"{'─' * 32}\n"
-            f"*\U0001f4c5 {month_name}*\n"
-            f"\U0001f4b0 *Income:*   \u20b9{month_income:,.2f}\n"
-            f"\U0001f4b8 *Expenses:* \u20b9{month_expenses:,.2f}\n"
-            f"\U0001f4ca *Month Net:* \u20b9{month_net:,.2f}\n"
-            f"{'─' * 32}"
+        all_income = all_expense = 0.0
+        for row in raw:
+            try:
+                amt = float(str(row.get("Amount", 0)).replace(",", "").strip())
+            except (ValueError, TypeError):
+                continue
+            if amt <= 0:
+                continue
+            t = str(row.get("Type", "expense")).strip().lower()
+            if t == "income":
+                all_income += amt
+            else:
+                all_expense += amt
+
+        net = all_income - all_expense
+        icon = "🟢" if net >= 0 else "🔴"
+        await update.message.reply_text(
+            f"{icon} *Net Balance: ₹{net:,.2f}*",
+            parse_mode="Markdown",
         )
-        await update.message.reply_text(msg, parse_mode="Markdown")
     except Exception as e:
-        logger.error(f"Balance error: {e}")
+        logger.error(f"Balance error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not fetch. Try again later.")
 
 
