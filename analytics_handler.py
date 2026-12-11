@@ -1,55 +1,28 @@
 """
-analytics_handler.py — Unified professional dashboard reports.
+analytics_handler.py — Financial report builder.
 
-Generates one complete dashboard image per report (weekly/monthly/yearly).
-Layout: header → 4 metric cards → 2×2 chart grid → insights bar.
+Aggregates transaction data and delegates PNG generation to dashboard_worker.py
+via subprocess — keeping matplotlib's heavy memory usage isolated from the
+gunicorn worker process.
 """
 
 import io
-import gc
+import sys
+import os
+import json
 import logging
-import asyncio
+import subprocess
 from datetime import datetime, timezone, timedelta, date
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import matplotlib.gridspec as gridspec
-import matplotlib.ticker as mticker
-import matplotlib.font_manager as _fm
-# Pre-warm the font cache at import time so it doesn't stall the first request
-try:
-    _fm.fontManager.findfont("DejaVu Sans")
-except Exception:
-    pass
 import pandas as pd
-import numpy as np
 
 logger = logging.getLogger(__name__)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 
-# ── Dashboard theme ───────────────────────────────────────────────────────────
-_HEADER_BG    = "#1e3a5f"
-_DASHBOARD_BG = "#f4f6f9"
-_CARD_BG      = "#ffffff"
-_TEXT_DARK    = "#2c3e50"
-_TEXT_LIGHT   = "#ecf0f1"
-_INCOME_GREEN = "#27ae60"
-_EXPENSE_RED  = "#e74c3c"
-_SAVINGS_TEAL = "#16a085"
-_AVG_PURPLE   = "#8e44ad"
-_GRID_LIGHT   = "#d5dbdb"
-
-_CAT_COLORS = [
-    "#e74c3c", "#3498db", "#f39c12", "#9b59b6", "#1abc9c",
-    "#e67e22", "#2ecc71", "#e91e63", "#00bcd4", "#95a5a6",
-]
-
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Utilities
+# Formatting helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _inr(amount: float) -> str:
@@ -70,6 +43,10 @@ def _parse_date(date_str: str):
     except (ValueError, AttributeError):
         return None
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DataFrame builder
+# ─────────────────────────────────────────────────────────────────────────────
 
 def _build_df(raw_rows: list) -> pd.DataFrame:
     records = []
@@ -95,16 +72,6 @@ def _build_df(raw_rows: list) -> pd.DataFrame:
     return df
 
 
-def _fig_to_bytes(fig) -> io.BytesIO:
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=95, bbox_inches="tight",
-                facecolor=_DASHBOARD_BG, edgecolor="none")
-    buf.seek(0)
-    plt.close(fig)
-    gc.collect()   # free matplotlib's internal C buffers immediately
-    return buf
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Date range helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -117,7 +84,7 @@ def _week_range():
 
 def _prev_week_range():
     start, _ = _week_range()
-    end   = start - timedelta(days=1)
+    end = start - timedelta(days=1)
     return end - timedelta(days=6), end
 
 
@@ -156,259 +123,46 @@ def _aggregate(df: pd.DataFrame) -> dict:
     by_cat = (df[df["type"] != "income"]
               .groupby("category")["amount"].sum()
               .sort_values(ascending=False).to_dict())
-    by_date = (df[df["type"] != "income"]
-               .groupby(df["date"].dt.date)["amount"].sum().to_dict())
+    by_date = {}
+    for k, v in (df[df["type"] != "income"]
+                 .groupby(df["date"].dt.date)["amount"].sum().items()):
+        by_date[k.isoformat()] = float(v)
     return {"income": round(inc, 2), "expense": round(exp, 2),
             "net": round(inc - exp, 2), "count": len(df),
-            "by_category": by_cat, "by_date": by_date}
+            "by_category": {k: float(v) for k, v in by_cat.items()},
+            "by_date": by_date}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Dashboard drawing helpers
+# Subprocess dashboard renderer
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _draw_header(ax, title: str, subtitle: str, generated_at: str):
-    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
-    rect = mpatches.FancyBboxPatch((0, 0), 1, 1, boxstyle="square,pad=0",
-                                   facecolor=_HEADER_BG, edgecolor="none")
-    ax.add_patch(rect)
-    ax.text(0.5, 0.78, "\U0001f4b0 Finance Assistant",
-            ha="center", va="center", fontsize=10, color="#aed6f1")
-    ax.text(0.5, 0.48, title,
-            ha="center", va="center", fontsize=18, color=_TEXT_LIGHT, weight="bold")
-    ax.text(0.5, 0.20, subtitle,
-            ha="center", va="center", fontsize=10, color="#aed6f1")
-    ax.text(0.98, 0.08, f"Generated {generated_at}",
-            ha="right", va="center", fontsize=7, color="#6c8ebf")
-
-
-def _draw_metric_card(ax, label: str, value: str, color: str, sub: str = ""):
-    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
-    rect = mpatches.FancyBboxPatch(
-        (0.05, 0.08), 0.90, 0.84, boxstyle="round,pad=0.025",
-        facecolor=_CARD_BG, edgecolor=color, linewidth=2.5)
-    ax.add_patch(rect)
-    ax.text(0.5, 0.78, label, ha="center", va="center",
-            fontsize=9.5, color="#7f8c8d")
-    ax.text(0.5, 0.48, value, ha="center", va="center",
-            fontsize=17, color=color, weight="bold")
-    if sub:
-        ax.text(0.5, 0.22, sub, ha="center", va="center",
-                fontsize=8, color="#95a5a6", style="italic")
-
-
-def _style_ax(ax, title: str = ""):
-    ax.set_facecolor("#fafbfc")
-    ax.tick_params(colors=_TEXT_DARK, labelsize=8)
-    for spine in ax.spines.values():
-        spine.set_edgecolor(_GRID_LIGHT)
-    ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: _inr(x)))
-    ax.grid(axis="y", color=_GRID_LIGHT, linestyle="--", alpha=0.6, zorder=0)
-    if title:
-        ax.set_title(title, fontsize=10.5, color=_TEXT_DARK, weight="bold", pad=8)
-
-
-def _plot_daily_line(ax, by_date: dict, start: date, end: date, title: str):
-    days   = [start + timedelta(days=i) for i in range((end - start).days + 1)]
-    values = [by_date.get(d, 0.0) for d in days]
-    step   = max(1, len(days) // 10)
-    labels = [d.strftime("%d\n%a") if len(days) <= 14 else d.strftime("%d") for d in days]
-    x = np.arange(len(days))
-    ax.fill_between(x, values, alpha=0.12, color=_EXPENSE_RED)
-    ax.plot(x, values, color=_EXPENSE_RED, linewidth=2, zorder=3)
-    ax.scatter(x, values, color=_EXPENSE_RED, s=25, zorder=4)
-    ax.set_xticks(x[::step])
-    ax.set_xticklabels(labels[::step], fontsize=7, color=_TEXT_DARK)
-    _style_ax(ax, title)
-
-
-def _plot_donut(ax, by_category: dict, title: str):
-    if not by_category:
-        ax.text(0.5, 0.5, "No expenses", ha="center", va="center",
-                transform=ax.transAxes, color=_TEXT_DARK, fontsize=11)
-        ax.axis("off")
-        ax.set_title(title, fontsize=10.5, color=_TEXT_DARK, weight="bold", pad=8)
-        return
-    items = sorted(by_category.items(), key=lambda x: x[1], reverse=True)
-    if len(items) > 8:
-        rest = sum(v for _, v in items[8:])
-        items = items[:8]
-        if rest > 0:
-            items.append(("Other", rest))
-    cats, vals = [i[0] for i in items], [i[1] for i in items]
-    colors     = _CAT_COLORS[:len(cats)]
-    wedges, _, autotexts = ax.pie(
-        vals, colors=colors, startangle=90, pctdistance=0.78,
-        autopct=lambda p: f"{p:.0f}%" if p > 5 else "",
-        wedgeprops={"width": 0.52, "edgecolor": "#fff", "linewidth": 1.5},
-    )
-    for t in autotexts:
-        t.set_fontsize(7); t.set_color(_TEXT_DARK)
-    ax.text(0, 0, _inr(sum(vals)), ha="center", va="center",
-            fontsize=11, weight="bold", color=_TEXT_DARK)
-    ax.legend(wedges, [f"{c}  {_inr(v)}" for c, v in zip(cats, vals)],
-              loc="lower center", bbox_to_anchor=(0.5, -0.28),
-              ncol=2, fontsize=7, framealpha=0, labelcolor=_TEXT_DARK)
-    ax.set_title(title, fontsize=10.5, color=_TEXT_DARK, weight="bold", pad=8)
-
-
-def _plot_income_expense_net(ax, income: float, expense: float, title: str):
-    net    = income - expense
-    labels = ["Income", "Expenses", "Net"]
-    values = [income, expense, abs(net)]
-    colors = [_INCOME_GREEN, _EXPENSE_RED,
-               _SAVINGS_TEAL if net >= 0 else _EXPENSE_RED]
-    bars = ax.bar(labels, values, color=colors, width=0.5, zorder=3)
-    top  = max(income, expense) or 1
-    for bar, val in zip(bars, [income, expense, net]):
-        ax.text(bar.get_x() + bar.get_width() / 2,
-                bar.get_height() + top * 0.025,
-                _inr(val), ha="center", fontsize=8,
-                color=_TEXT_DARK, weight="bold")
-    ax.set_xticklabels(labels, fontsize=9, color=_TEXT_DARK)
-    _style_ax(ax, title)
-
-
-def _plot_comparison(ax, cur: dict, prev: dict,
-                      label_cur: str, label_prev: str, title: str):
-    x, w = np.arange(2), 0.3
-    cv = [cur["income"],  cur["expense"]]
-    pv = [prev["income"], prev["expense"]]
-    b1 = ax.bar(x - w / 2, pv, w, label=label_prev,
-                color=["#82e0aa", "#f1948a"], zorder=3, alpha=0.75)
-    b2 = ax.bar(x + w / 2, cv, w, label=label_cur,
-                color=[_INCOME_GREEN, _EXPENSE_RED], zorder=3)
-    ax.set_xticks(x)
-    ax.set_xticklabels(["Income", "Expenses"], fontsize=9, color=_TEXT_DARK)
-    top = max(max(cv), max(pv)) if max(cv + pv) > 0 else 1
-    for bar, val in zip(list(b1) + list(b2), pv + cv):
-        if val > 0:
-            ax.text(bar.get_x() + bar.get_width() / 2,
-                    bar.get_height() + top * 0.02,
-                    _inr(val), ha="center", fontsize=7, color=_TEXT_DARK)
-    ax.legend(fontsize=8, framealpha=0.85)
-    _style_ax(ax, title)
-
-
-def _plot_monthly_trend(ax, months_data: list, title: str):
-    labels   = [m[0] for m in months_data]
-    incomes  = [m[1] for m in months_data]
-    expenses = [m[2] for m in months_data]
-    x, w = np.arange(len(labels)), 0.35
-    ax.bar(x - w / 2, incomes,  w, color=_INCOME_GREEN, label="Income",   zorder=3)
-    ax.bar(x + w / 2, expenses, w, color=_EXPENSE_RED,  label="Expenses", zorder=3)
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels, fontsize=7, rotation=30, color=_TEXT_DARK)
-    ax.legend(fontsize=8, framealpha=0.85)
-    _style_ax(ax, title)
-
-
-def _draw_insights(ax, insights: list):
-    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
-    rect = mpatches.FancyBboxPatch(
-        (0.005, 0.08), 0.99, 0.84, boxstyle="round,pad=0.01",
-        facecolor="#eaf4fb", edgecolor="#2980b9", linewidth=1.5)
-    ax.add_patch(rect)
-    ax.text(0.012, 0.74, "\U0001f4a1 Key Insights",
-            fontsize=10, color="#1a5276", weight="bold", va="center")
-    for i, txt in enumerate(insights[:3]):
-        ax.text(0.02 + i * 0.34, 0.33, f"\u2022 {txt}",
-                fontsize=8.5, color=_TEXT_DARK, va="center")
-
-
-def _build_insights(cur: dict, prev: dict, period: str) -> list:
-    out = []
-    if cur["income"] > 0:
-        pct = cur["net"] / cur["income"] * 100
-        if cur["net"] >= 0:
-            out.append(f"You saved {_inr(cur['net'])} ({pct:.1f}% of income) this {period}")
-        else:
-            out.append(f"Overspent by {_inr(abs(cur['net']))} this {period}")
-    if cur["by_category"]:
-        top = max(cur["by_category"], key=cur["by_category"].get)
-        out.append(f"{top} is your top expense ({_inr(cur['by_category'][top])})")
-    if prev["expense"] > 0 and cur["expense"] > 0:
-        chg = (cur["expense"] - prev["expense"]) / prev["expense"] * 100
-        d   = "up" if chg > 0 else "down"
-        out.append(f"Spending is {d} {abs(chg):.1f}% vs previous {period}")
-    return out[:3]
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Core dashboard builder
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _build_dashboard(title: str, subtitle: str,
-                     cur: dict, prev: dict,
-                     label_cur: str, label_prev: str,
-                     date_start: date, date_end: date,
-                     period: str,
-                     bottom_left_fn=None,
-                     bottom_right_fn=None) -> io.BytesIO:
+def _render_dashboard(payload: dict) -> io.BytesIO:
     """
-    Render a full dashboard:
-      Row 0 — header
-      Row 1 — 4 metric cards
-      Row 2 — 2×2 chart grid
-      Row 3 — insights bar
+    Spawn dashboard_worker.py as a subprocess, pass payload as JSON on stdin,
+    receive PNG bytes on stdout.  Crashes in the worker don't affect the
+    gunicorn process.
     """
-    generated_at   = datetime.now(_IST).strftime("%d %b %Y, %I:%M %p IST")
-    days_in_period = max((date_end - date_start).days + 1, 1)
-    avg_daily      = cur["expense"] / days_in_period
-    savings_pct    = cur["net"] / cur["income"] * 100 if cur["income"] > 0 else 0.0
+    worker = os.path.join(os.path.dirname(__file__), "dashboard_worker.py")
+    payload_bytes = json.dumps(payload).encode("utf-8")
 
-    fig = plt.figure(figsize=(12, 8), facecolor=_DASHBOARD_BG)
-    outer = gridspec.GridSpec(
-        4, 1, figure=fig,
-        height_ratios=[0.8, 1.0, 5.0, 0.8],
-        hspace=0.35, left=0.04, right=0.96, top=0.97, bottom=0.03,
+    result = subprocess.run(
+        [sys.executable, worker],
+        input=payload_bytes,
+        capture_output=True,
+        timeout=60,
     )
 
-    # ── Header ────────────────────────────────────────────────────────────────
-    ax_hdr = fig.add_subplot(outer[0])
-    _draw_header(ax_hdr, title, subtitle, generated_at)
+    if result.returncode != 0:
+        err = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"dashboard_worker failed (exit {result.returncode}): {err}")
 
-    # ── Metric cards ──────────────────────────────────────────────────────────
-    card_gs = gridspec.GridSpecFromSubplotSpec(1, 4, subplot_spec=outer[1], wspace=0.3)
-    cards = [
-        ("Total Income",       _inr(cur["income"]),  _INCOME_GREEN, ""),
-        ("Total Expenses",     _inr(cur["expense"]), _EXPENSE_RED,  ""),
-        ("Net Savings",        _inr(cur["net"]),      _SAVINGS_TEAL,
-         f"{savings_pct:.1f}% of income"),
-        ("Avg Daily Spending", _inr(avg_daily),       _AVG_PURPLE,
-         f"over {days_in_period} days"),
-    ]
-    for col, (lbl, val, col_c, sub) in enumerate(cards):
-        _draw_metric_card(fig.add_subplot(card_gs[col]), lbl, val, col_c, sub)
+    if not result.stdout:
+        raise RuntimeError("dashboard_worker produced no output")
 
-    # ── 2×2 Charts ────────────────────────────────────────────────────────────
-    chart_gs = gridspec.GridSpecFromSubplotSpec(
-        2, 2, subplot_spec=outer[2], wspace=0.28, hspace=0.55)
-
-    ax_tl = fig.add_subplot(chart_gs[0, 0])
-    _plot_daily_line(ax_tl, cur["by_date"], date_start, date_end, "Daily Spending Trend")
-
-    ax_tr = fig.add_subplot(chart_gs[0, 1])
-    _plot_donut(ax_tr, cur["by_category"], "Expense Categories")
-
-    ax_bl = fig.add_subplot(chart_gs[1, 0])
-    if bottom_left_fn:
-        bottom_left_fn(ax_bl)
-    else:
-        _plot_income_expense_net(ax_bl, cur["income"], cur["expense"], "Income vs Expenses")
-
-    ax_br = fig.add_subplot(chart_gs[1, 1])
-    if bottom_right_fn:
-        bottom_right_fn(ax_br)
-    else:
-        _plot_comparison(ax_br, cur, prev, label_cur, label_prev,
-                         f"vs {label_prev}")
-
-    # ── Insights ──────────────────────────────────────────────────────────────
-    ax_ins = fig.add_subplot(outer[3])
-    _draw_insights(ax_ins, _build_insights(cur, prev, period))
-
-    return _fig_to_bytes(fig)
+    buf = io.BytesIO(result.stdout)
+    buf.seek(0)
+    return buf
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -429,7 +183,7 @@ def build_weekly_report(raw_rows: list) -> dict:
                   if cur["by_category"] else "\u2014"
     top_day_e   = max(cur["by_date"].items(), key=lambda x: x[1]) \
                   if cur["by_date"] else (None, 0)
-    top_day     = top_day_e[0].strftime("%A, %d %b") if top_day_e[0] else "\u2014"
+    top_day     = top_day_e[0] if top_day_e[0] else "\u2014"
 
     exp_change = ""
     if prev["expense"] > 0:
@@ -451,15 +205,15 @@ def build_weekly_report(raw_rows: list) -> dict:
         f"{exp_change}\n{'─'*32}"
     )
 
-    dashboard = _build_dashboard(
-        title="Weekly Financial Report",
-        subtitle=f"{start.strftime('%d %b')} \u2013 {end.strftime('%d %b, %Y')}",
-        cur=cur, prev=prev,
-        label_cur="This Week", label_prev="Last Week",
-        date_start=start, date_end=end,
-        period="week",
-    )
-
+    dashboard = _render_dashboard({
+        "title":      "Weekly Financial Report",
+        "subtitle":   f"{start.strftime('%d %b')} \u2013 {end.strftime('%d %b, %Y')}",
+        "cur":        cur, "prev": prev,
+        "label_cur":  "This Week", "label_prev": "Last Week",
+        "date_start": start.isoformat(), "date_end": end.isoformat(),
+        "period":     "week",
+        "chart_mode": "comparison",
+    })
     return {"text": text, "dashboard": dashboard}
 
 
@@ -470,14 +224,14 @@ def build_monthly_report(raw_rows: list, year: int, month: int) -> dict:
     cur  = _aggregate(_filter(df, start, end))
     prev = _aggregate(_filter(df, ps, pe))
 
-    days_in = (end - start).days + 1
+    days_in     = (end - start).days + 1
     avg_daily   = cur["expense"] / days_in
     savings_pct = cur["net"] / cur["income"] * 100 if cur["income"] > 0 else 0
     top_cat     = max(cur["by_category"], key=cur["by_category"].get) \
                   if cur["by_category"] else "\u2014"
     top_day_e   = max(cur["by_date"].items(), key=lambda x: x[1]) \
                   if cur["by_date"] else (None, 0)
-    top_day     = top_day_e[0].strftime("%d %b") if top_day_e[0] else "\u2014"
+    top_day     = top_day_e[0] if top_day_e[0] else "\u2014"
     month_lbl   = start.strftime("%B %Y")
     prev_lbl    = date(ps.year, ps.month, 1).strftime("%b %Y")
 
@@ -503,15 +257,15 @@ def build_monthly_report(raw_rows: list, year: int, month: int) -> dict:
         f"{exp_change}\n{'─'*32}"
     )
 
-    dashboard = _build_dashboard(
-        title="Monthly Financial Report",
-        subtitle=month_lbl,
-        cur=cur, prev=prev,
-        label_cur=month_lbl, label_prev=prev_lbl,
-        date_start=start, date_end=end,
-        period="month",
-    )
-
+    dashboard = _render_dashboard({
+        "title":      "Monthly Financial Report",
+        "subtitle":   month_lbl,
+        "cur":        cur, "prev": prev,
+        "label_cur":  month_lbl, "label_prev": prev_lbl,
+        "date_start": start.isoformat(), "date_end": end.isoformat(),
+        "period":     "month",
+        "chart_mode": "comparison",
+    })
     return {"text": text, "dashboard": dashboard}
 
 
@@ -520,12 +274,11 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
     start, end = _year_range(year)
     cur  = _aggregate(_filter(df, start, end))
 
-    # Monthly breakdown for charts
     monthly = []
     for m in range(1, 13):
         ms, me = _month_range(year, m)
         agg    = _aggregate(_filter(df, ms, me))
-        monthly.append((date(year, m, 1).strftime("%b"), agg["income"], agg["expense"]))
+        monthly.append([date(year, m, 1).strftime("%b"), agg["income"], agg["expense"]])
 
     month_exp   = {m[0]: m[2] for m in monthly}
     hi_month    = max(month_exp, key=month_exp.get)
@@ -536,7 +289,6 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
                   if cur["by_category"] else "\u2014"
     net_icon    = "🟢" if cur["net"] >= 0 else "🔴"
 
-    # Prev year for comparison
     prev_start, prev_end = _year_range(year - 1)
     prev = _aggregate(_filter(df, prev_start, prev_end))
 
@@ -554,25 +306,16 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
         f"{'─'*32}"
     )
 
-    def bl_fn(ax):
-        _plot_monthly_trend(ax, monthly, "Monthly Expense Trend")
-
-    def br_fn(ax):
-        _plot_comparison(ax, cur, prev,
-                         str(year), str(year - 1),
-                         f"{year} vs {year - 1}")
-
-    dashboard = _build_dashboard(
-        title=f"Yearly Financial Report — {year}",
-        subtitle=f"January \u2013 December {year}",
-        cur=cur, prev=prev,
-        label_cur=str(year), label_prev=str(year - 1),
-        date_start=start, date_end=end,
-        period="year",
-        bottom_left_fn=bl_fn,
-        bottom_right_fn=br_fn,
-    )
-
+    dashboard = _render_dashboard({
+        "title":        f"Yearly Financial Report — {year}",
+        "subtitle":     f"January \u2013 December {year}",
+        "cur":          cur, "prev": prev,
+        "label_cur":    str(year), "label_prev": str(year - 1),
+        "date_start":   start.isoformat(), "date_end": end.isoformat(),
+        "period":       "year",
+        "chart_mode":   "monthly_trend",
+        "monthly_data": monthly,
+    })
     return {"text": text, "dashboard": dashboard}
 
 
