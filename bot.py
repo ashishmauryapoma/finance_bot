@@ -357,12 +357,20 @@ async def summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⚠️ Could not fetch. Try again later.")
 
 
+async def _send_text(update: Update, text: str, **kwargs):
+    """Send a text message, skipping if the text is empty to avoid Telegram 400 errors."""
+    if not text or not text.strip():
+        logger.warning("_send_text called with empty string — skipping send")
+        return
+    await update.message.reply_text(text, **kwargs)
+
+
 async def _summary_week(update: Update):
     await update.message.reply_text("⏳ Generating weekly report...")
     try:
         raw    = get_all_transactions()
         report = build_weekly_report(raw)
-        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        await _send_text(update, report["text"], parse_mode="Markdown")
         if report.get("dashboard"):
             await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
@@ -378,7 +386,7 @@ async def _summary_month(update: Update, year: int | None, month: int | None):
     try:
         raw    = get_all_transactions()
         report = build_monthly_report(raw, year, month)
-        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        await _send_text(update, report["text"], parse_mode="Markdown")
         if report.get("dashboard"):
             await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
@@ -392,7 +400,7 @@ async def _summary_year(update: Update):
     try:
         raw    = get_all_transactions()
         report = build_yearly_report(raw, year)
-        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        await _send_text(update, report["text"], parse_mode="Markdown")
         if report.get("dashboard"):
             await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
@@ -443,7 +451,8 @@ async def transactions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raw      = get_all_transactions()
         messages = build_transactions_text(raw, year, month)
         for msg in messages:
-            await update.message.reply_text(msg, parse_mode="Markdown")
+            if msg and msg.strip():
+                await update.message.reply_text(msg, parse_mode="Markdown")
 
         # If > 50 transactions, also offer CSV
         from analytics_handler import _build_df, _month_range, _filter

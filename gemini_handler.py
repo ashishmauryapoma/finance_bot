@@ -1,6 +1,6 @@
 """
 Gemini handler — extract structured transaction data from natural language.
-Uses Google Gemini 4 Hydrogen via the official google-genai SDK.
+Uses gemini-3.5-flash-lite (primary) with gemini-3.8-flash as fallback.
 """
 
 import os
@@ -188,8 +188,39 @@ def _get_client() -> genai.Client:
     return _client
 
 
-def _get_model() -> str:
-    return os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+def _get_model_chain() -> list[str]:
+    """
+    Returns the ordered list of models to try, primary first.
+    Reads from env vars; falls back to sensible defaults.
+
+    GEMINI_MODEL          — primary (default: gemini-3.5-flash-lite)
+    GEMINI_FALLBACK_MODEL — override the entire chain as comma-separated list,
+                            e.g. "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-2.0-flash-exp"
+    """
+    chain_env = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+    if chain_env:
+        # If the env var contains commas, treat it as the full chain
+        if "," in chain_env:
+            return [m.strip() for m in chain_env.split(",") if m.strip()]
+
+    primary  = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    fallback = chain_env  # single value
+
+    chain = [primary]
+    # Built-in fallbacks after the primary
+    defaults = [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.0-flash-lite",
+    ]
+    if fallback and fallback not in chain:
+        chain.append(fallback)
+    for m in defaults:
+        if m not in chain:
+            chain.append(m)
+
+    return chain
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -223,7 +254,6 @@ def _validate_category(txn_type: str, category: str) -> str:
 # Retry helper — exponential backoff for 429 / 5xx
 # ─────────────────────────────────────────────────────────────────────────────
 
-_MAX_RETRIES = 3
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -237,28 +267,44 @@ def _is_retryable(exc: Exception) -> bool:
     return False
 
 
-def _call_with_retry(fn, *args, **kwargs):
+def _call_with_chain(fn, *args, **kwargs):
     """
-    Run a synchronous callable with exponential backoff.
-    Retries up to _MAX_RETRIES times on transient failures.
-    Raises the final exception if all retries are exhausted.
+    Try each model in the chain in order.
+    For each model:
+      - Attempt up to 2 tries with a short backoff on transient errors.
+      - On success, return immediately.
+      - On a retryable error after all tries, move to the next model.
+      - On a non-retryable error, raise immediately (no point trying other models).
+    Raises the last exception if every model in the chain fails.
     """
-    delay = 2.0
+    chain     = _get_model_chain()
     last_exc: Exception | None = None
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            return fn(*args, **kwargs)
-        except Exception as exc:
-            last_exc = exc
-            if attempt == _MAX_RETRIES or not _is_retryable(exc):
-                raise
-            logger.warning(
-                f"Gemini API transient error (attempt {attempt + 1}/{_MAX_RETRIES}): "
-                f"{exc!r} — retrying in {delay:.1f}s"
-            )
-            time.sleep(delay)
-            delay = min(delay * 2, 30.0)
-    raise last_exc  # unreachable, but satisfies type checkers
+
+    for model in chain:
+        delay = 1.5
+        for attempt in range(2):          # 2 tries per model before moving on
+            try:
+                logger.info(f"Gemini: trying model '{model}' (attempt {attempt + 1})")
+                return fn(*args, model_override=model, **kwargs)
+            except Exception as exc:
+                last_exc = exc
+                if not _is_retryable(exc):
+                    # Hard error (auth, bad request, etc.) — stop immediately
+                    raise
+                if attempt == 0:
+                    logger.warning(
+                        f"Gemini model '{model}' attempt {attempt + 1} failed: "
+                        f"{exc!r} — retrying in {delay:.1f}s"
+                    )
+                    time.sleep(delay)
+                    delay = min(delay * 2, 10.0)
+                else:
+                    logger.warning(
+                        f"Gemini model '{model}' exhausted after 2 attempts — "
+                        f"switching to next model"
+                    )
+
+    raise last_exc
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -293,11 +339,10 @@ async def detect_goal_deposit(text: str) -> dict | None:
         return None
 
     client = _get_client()
-    model  = _get_model()
 
-    def _sync_call():
+    def _sync_call(model_override=None):
         response = client.models.generate_content(
-            model=model,
+            model=model_override,
             contents=text,
             config=types.GenerateContentConfig(
                 system_instruction=GOAL_DETECT_PROMPT,
@@ -305,10 +350,15 @@ async def detect_goal_deposit(text: str) -> dict | None:
                 max_output_tokens=200,
             ),
         )
-        return response.text
+        # response.text is None when Gemini uses AFC / function-calling instead of text
+        result = response.text
+        if result is None:
+            logger.warning("Gemini goal detect returned None (AFC response) — treating as not a goal deposit")
+            return '{"is_goal_deposit": false, "amount": null, "goal_hint": null}'
+        return result
 
     try:
-        raw  = await asyncio.to_thread(_call_with_retry, _sync_call)
+        raw  = await asyncio.to_thread(_call_with_chain, _sync_call)
         logger.debug(f"Gemini goal detect response: {raw!r}")
         data = _parse_json_response(raw)
         return data
@@ -335,11 +385,10 @@ async def extract_transaction(text: str) -> dict | None:
         return None
 
     client = _get_client()
-    model  = _get_model()
 
-    def _sync_call():
+    def _sync_call(model_override=None):
         response = client.models.generate_content(
-            model=model,
+            model=model_override,
             contents=text,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
@@ -347,11 +396,16 @@ async def extract_transaction(text: str) -> dict | None:
                 max_output_tokens=300,
             ),
         )
-        return response.text
+        # response.text is None when Gemini uses AFC / function-calling instead of text
+        result = response.text
+        if result is None:
+            logger.warning("Gemini extract_transaction returned None (AFC response) — treating as non-transaction")
+            return "null"
+        return result
 
     raw: str = ""
     try:
-        raw  = await asyncio.to_thread(_call_with_retry, _sync_call)
+        raw  = await asyncio.to_thread(_call_with_chain, _sync_call)
         logger.debug(f"Gemini raw response: {raw!r}")
         data = _parse_json_response(raw)
 
