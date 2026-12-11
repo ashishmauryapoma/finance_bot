@@ -448,18 +448,14 @@ def build_weekly_report(raw_rows: list) -> dict:
         f"{exp_change}\n{'─'*32}"
     )
 
-    dashboard = None
-    try:
-        dashboard = _build_dashboard(
-            title="Weekly Financial Report",
-            subtitle=f"{start.strftime('%d %b')} \u2013 {end.strftime('%d %b, %Y')}",
-            cur=cur, prev=prev,
-            label_cur="This Week", label_prev="Last Week",
-            date_start=start, date_end=end,
-            period="week",
-        )
-    except Exception as e:
-        logger.error(f"Weekly dashboard error: {e}", exc_info=True)
+    dashboard = _build_dashboard(
+        title="Weekly Financial Report",
+        subtitle=f"{start.strftime('%d %b')} \u2013 {end.strftime('%d %b, %Y')}",
+        cur=cur, prev=prev,
+        label_cur="This Week", label_prev="Last Week",
+        date_start=start, date_end=end,
+        period="week",
+    )
 
     return {"text": text, "dashboard": dashboard}
 
@@ -504,18 +500,14 @@ def build_monthly_report(raw_rows: list, year: int, month: int) -> dict:
         f"{exp_change}\n{'─'*32}"
     )
 
-    dashboard = None
-    try:
-        dashboard = _build_dashboard(
-            title="Monthly Financial Report",
-            subtitle=month_lbl,
-            cur=cur, prev=prev,
-            label_cur=month_lbl, label_prev=prev_lbl,
-            date_start=start, date_end=end,
-            period="month",
-        )
-    except Exception as e:
-        logger.error(f"Monthly dashboard error: {e}", exc_info=True)
+    dashboard = _build_dashboard(
+        title="Monthly Financial Report",
+        subtitle=month_lbl,
+        cur=cur, prev=prev,
+        label_cur=month_lbl, label_prev=prev_lbl,
+        date_start=start, date_end=end,
+        period="month",
+    )
 
     return {"text": text, "dashboard": dashboard}
 
@@ -559,28 +551,24 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
         f"{'─'*32}"
     )
 
-    dashboard = None
-    try:
-        def bl_fn(ax):
-            _plot_monthly_trend(ax, monthly, "Monthly Expense Trend")
+    def bl_fn(ax):
+        _plot_monthly_trend(ax, monthly, "Monthly Expense Trend")
 
-        def br_fn(ax):
-            _plot_comparison(ax, cur, prev,
-                             str(year), str(year - 1),
-                             f"{year} vs {year - 1}")
+    def br_fn(ax):
+        _plot_comparison(ax, cur, prev,
+                         str(year), str(year - 1),
+                         f"{year} vs {year - 1}")
 
-        dashboard = _build_dashboard(
-            title=f"Yearly Financial Report — {year}",
-            subtitle=f"January \u2013 December {year}",
-            cur=cur, prev=prev,
-            label_cur=str(year), label_prev=str(year - 1),
-            date_start=start, date_end=end,
-            period="year",
-            bottom_left_fn=bl_fn,
-            bottom_right_fn=br_fn,
-        )
-    except Exception as e:
-        logger.error(f"Yearly dashboard error: {e}", exc_info=True)
+    dashboard = _build_dashboard(
+        title=f"Yearly Financial Report — {year}",
+        subtitle=f"January \u2013 December {year}",
+        cur=cur, prev=prev,
+        label_cur=str(year), label_prev=str(year - 1),
+        date_start=start, date_end=end,
+        period="year",
+        bottom_left_fn=bl_fn,
+        bottom_right_fn=br_fn,
+    )
 
     return {"text": text, "dashboard": dashboard}
 

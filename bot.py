@@ -371,11 +371,19 @@ async def _summary_week(update: Update):
         raw    = get_all_transactions()
         report = build_weekly_report(raw)
         await _send_text(update, report["text"], parse_mode="Markdown")
-        if report.get("dashboard"):
-            await update.message.reply_photo(photo=report["dashboard"])
+        buf = report.get("dashboard")
+        if buf:
+            buf.seek(0)
+            await update.message.reply_photo(
+                photo=buf,
+                caption="📊 Weekly Financial Dashboard",
+            )
+        else:
+            logger.error("Weekly dashboard returned None — no image to send")
+            await update.message.reply_text("⚠️ Dashboard image could not be generated.")
     except Exception as e:
         logger.error(f"Weekly report error: {e}", exc_info=True)
-        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+        await update.message.reply_text(f"⚠️ Could not generate report: {type(e).__name__}: {e}")
 
 
 async def _summary_month(update: Update, year: int | None, month: int | None):
@@ -387,11 +395,19 @@ async def _summary_month(update: Update, year: int | None, month: int | None):
         raw    = get_all_transactions()
         report = build_monthly_report(raw, year, month)
         await _send_text(update, report["text"], parse_mode="Markdown")
-        if report.get("dashboard"):
-            await update.message.reply_photo(photo=report["dashboard"])
+        buf = report.get("dashboard")
+        if buf:
+            buf.seek(0)
+            await update.message.reply_photo(
+                photo=buf,
+                caption=f"📊 Monthly Financial Dashboard",
+            )
+        else:
+            logger.error("Monthly dashboard returned None — no image to send")
+            await update.message.reply_text("⚠️ Dashboard image could not be generated.")
     except Exception as e:
         logger.error(f"Monthly report error: {e}", exc_info=True)
-        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+        await update.message.reply_text(f"⚠️ Could not generate report: {type(e).__name__}: {e}")
 
 
 async def _summary_year(update: Update):
@@ -401,11 +417,19 @@ async def _summary_year(update: Update):
         raw    = get_all_transactions()
         report = build_yearly_report(raw, year)
         await _send_text(update, report["text"], parse_mode="Markdown")
-        if report.get("dashboard"):
-            await update.message.reply_photo(photo=report["dashboard"])
+        buf = report.get("dashboard")
+        if buf:
+            buf.seek(0)
+            await update.message.reply_photo(
+                photo=buf,
+                caption=f"📊 Yearly Financial Dashboard — {year}",
+            )
+        else:
+            logger.error("Yearly dashboard returned None — no image to send")
+            await update.message.reply_text("⚠️ Dashboard image could not be generated.")
     except Exception as e:
         logger.error(f"Yearly report error: {e}", exc_info=True)
-        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+        await update.message.reply_text(f"⚠️ Could not generate report: {type(e).__name__}: {e}")
 
 
 async def transactions(update: Update, context: ContextTypes.DEFAULT_TYPE):
