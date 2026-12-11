@@ -1,9 +1,6 @@
 import os
 import asyncio
 import logging
-import threading
-import time
-import urllib.request
 from datetime import datetime, timezone, timedelta
 
 from flask import Flask, request, jsonify
@@ -1123,28 +1120,6 @@ flask_app = Flask(__name__)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Self-ping — keeps the Render free instance alive
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _self_ping():
-    """Ping the health endpoint every 5 minutes to prevent Render from sleeping."""
-    url = os.getenv("WEBHOOK_URL", "").rstrip("/")
-    if not url:
-        logger.warning("Self-ping disabled: WEBHOOK_URL not set.")
-        return
-    ping_url = f"{url}/"
-    logger.info(f"Self-ping started → {ping_url} every 5 minutes.")
-    while True:
-        time.sleep(5 * 60)  # wait 5 minutes
-        try:
-            urllib.request.urlopen(ping_url, timeout=10)
-            logger.info("Self-ping OK")
-        except Exception as e:
-            logger.warning(f"Self-ping failed: {e}")
-
-
-_ping_thread = threading.Thread(target=_self_ping, daemon=True)
-_ping_thread.start()
-
 
 @flask_app.get("/")
 def health():
