@@ -360,11 +360,11 @@ async def summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _summary_week(update: Update):
     await update.message.reply_text("⏳ Generating weekly report...")
     try:
-        raw   = get_all_transactions()
+        raw    = get_all_transactions()
         report = build_weekly_report(raw)
         await update.message.reply_text(report["text"], parse_mode="Markdown")
-        for chart_buf in report["charts"]:
-            await update.message.reply_photo(photo=chart_buf, caption=None)
+        if report.get("dashboard"):
+            await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
         logger.error(f"Weekly report error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not generate report. Try again.")
@@ -379,8 +379,8 @@ async def _summary_month(update: Update, year: int | None, month: int | None):
         raw    = get_all_transactions()
         report = build_monthly_report(raw, year, month)
         await update.message.reply_text(report["text"], parse_mode="Markdown")
-        for chart_buf in report["charts"]:
-            await update.message.reply_photo(photo=chart_buf, caption=None)
+        if report.get("dashboard"):
+            await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
         logger.error(f"Monthly report error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not generate report. Try again.")
@@ -393,8 +393,8 @@ async def _summary_year(update: Update):
         raw    = get_all_transactions()
         report = build_yearly_report(raw, year)
         await update.message.reply_text(report["text"], parse_mode="Markdown")
-        for chart_buf in report["charts"]:
-            await update.message.reply_photo(photo=chart_buf, caption=None)
+        if report.get("dashboard"):
+            await update.message.reply_photo(photo=report["dashboard"])
     except Exception as e:
         logger.error(f"Yearly report error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not generate report. Try again.")
