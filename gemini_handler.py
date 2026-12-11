@@ -1,6 +1,6 @@
 """
 Gemini handler — extract structured transaction data from natural language.
-Uses gemini-3.5-flash-lite (primary) with gemini-3.8-flash as fallback.
+Uses gemini-4-neon (primary) with gemini-4-hydrogen and gemini-4-carbon as fallbacks.
 """
 
 import os
@@ -155,15 +155,15 @@ def _get_model_chain() -> list[str]:
         if "," in chain_env:
             return [m.strip() for m in chain_env.split(",") if m.strip()]
 
-    primary  = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    primary  = os.getenv("GEMINI_MODEL", "gemini-4-neon").strip()
     fallback = chain_env  # single value
 
     chain = [primary]
     # Built-in fallbacks after the primary
     defaults = [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "gemini-2.0-flash",
         "gemini-2.0-flash-lite",
     ]
     if fallback and fallback not in chain:
