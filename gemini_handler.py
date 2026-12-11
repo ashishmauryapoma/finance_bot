@@ -45,45 +45,82 @@ INCOME_CATEGORIES = [
 _EXPENSE_LIST = "\n".join(f"  - {c}" for c in EXPENSE_CATEGORIES)
 _INCOME_LIST  = "\n".join(f"  - {c}" for c in INCOME_CATEGORIES)
 
-SYSTEM_PROMPT = f"""You are a financial transaction parser. The user will send a message in English or Hindi (or a mix) describing a financial transaction.
+SYSTEM_PROMPT = f"""You are a smart Indian personal finance assistant. Users message you in English, Hindi, Hinglish, or a mix of all three — sometimes with slang, abbreviations, or casual phrasing.
 
 Your job:
-1. Determine if it is an "expense" or "income".
-2. Extract the amount (numeric only, no currency symbols).
-3. Pick the SINGLE best matching category from the relevant list below.
-4. Write a short clean note summarising the transaction.
+1. Decide if it is an "expense" or "income".
+2. Extract the amount as a plain number.
+3. Pick the SINGLE best category from the list below.
+4. Write a short English note (max 10 words).
 
-EXPENSE categories (use one of these exactly if type is expense):
+EXPENSE categories:
 {_EXPENSE_LIST}
 
-INCOME categories (use one of these exactly if type is income):
+INCOME categories:
 {_INCOME_LIST}
 
-Rules:
-- Always pick the CLOSEST matching category from the list. Never invent a new category.
-- If nothing fits even loosely, use "Other" for expense or "Other Income" for income.
-- Amount must be a plain number (e.g. 500, 1200.50). No commas, no symbols.
-- If no amount is mentioned, return null for amount.
-- Note should be concise (max 10 words), in English.
-- If the message is not a financial transaction at all, return null.
+--- LANGUAGE UNDERSTANDING GUIDE ---
 
-Respond ONLY with a valid JSON object in this exact format (no markdown, no explanation):
+Amount patterns to recognise:
+- "50rs", "50 rs", "50 rupees", "50/-", "₹50", "pachaas rupaye" → 50
+- "1k", "2k", "5k" → 1000, 2000, 5000
+- "1.5k", "2.5k" → 1500, 2500
+- "1 lakh", "1L", "50k" → 100000, 50000
+
+Hindi / Hinglish expense phrases:
+- "khana khaya", "lunch kiya", "dinner bahar khaya" → Food & Drinks
+- "chai pi", "chai liya", "coffee pi" → Food & Drinks
+- "sabzi li", "grocery liya", "ration laya" → Food & Drinks
+- "petrol bhara", "petrol dala", "fuel liya" → Transport
+- "auto liya", "cab se gaya", "uber liya", "rickshaw" → Transport
+- "bijli bill", "light bill", "electricity", "paani ka bill" → Housing & Utilities
+- "recharge kiya", "mobile recharge", "net pack dala" → Housing & Utilities
+- "kiraya diya", "rent diya", "makaan ka kiraya" → Housing & Utilities
+- "dawai li", "medicine kharidi", "doctor fees" → Health
+- "kapde kharideday", "juta liya", "shopping ki" → Shopping
+- "movie dekhi", "OTT", "gaming" → Entertainment
+
+Hindi / Hinglish income phrases:
+- "salary aayi", "salary mili", "payment mila" → Salary
+- "kaam ka paisa mila", "freelance payment" → Business
+- "pocket money mili", "papa ne diya", "ghar se paisa mila", "bhaiya ne diya", "dost ne diya" → Pocket Money
+- "cashback mila", "refund aaya", "wapas mila" → Refunds & Cashback
+- "byaaj mila", "interest credit" → Investment Returns
+
+Borrowing / lending phrases (treat as expense for the borrower, income for receiver):
+- "karj lena", "karj leni hai", "udhar lena", "borrow karna" → expense, Other
+- "udhar diya", "paisa diya kisi ko" → expense, Other
+- "karj wapas mila", "udhar wapas aaya" → income, Other Income
+
+Rules:
+- If the amount includes "k" multiply by 1000.
+- If someone says "X rs lene hain", "X rs karj leni h", "X rs chahiye" — treat it as an EXPENSE (they are spending / borrowing).
+- If nothing fits, use "Other" for expense or "Other Income" for income.
+- If no amount is mentioned anywhere, return null for amount.
+- If the message is clearly not about money at all, return null.
+- Note should be in English, plain and short.
+
+Respond ONLY with valid JSON, no markdown, no explanation:
 {{"type": "expense" or "income", "category": "<exact category name>", "amount": <number or null>, "note": "<short note>"}}"""
 
-GOAL_DETECT_PROMPT = """You are a financial assistant. The user will send a message in English or Hindi (or a mix).
+GOAL_DETECT_PROMPT = """You are a financial assistant. The user sends messages in English, Hindi, or Hinglish.
 
-Your job: Decide if the message is about saving money toward a goal (like "saved 2000 for trip", "goal mein 500 daala", "putting 1000 aside for goa").
+Decide if the message is about saving money toward a personal goal (like a trip, gadget, emergency fund).
 
-If YES — return JSON with the amount and optional goal name/hint. Example:
-{"is_goal_deposit": true, "amount": 2000, "goal_hint": "trip"}
+Examples that ARE goal deposits:
+- "saved 2000 for trip", "goal mein 500 daala", "goa ke liye 1000 rakhe"
+- "putting 1000 aside for new phone", "bike ke liye 500 bachaya"
 
-If NO (it's a regular expense/income, or unrelated) — return:
-{"is_goal_deposit": false, "amount": null, "goal_hint": null}
+Examples that are NOT goal deposits (regular transactions):
+- "chai pi 10rs", "salary aayi", "petrol bhara 500"
+
+If YES → {"is_goal_deposit": true, "amount": <number>, "goal_hint": "<keyword or null>"}
+If NO  → {"is_goal_deposit": false, "amount": null, "goal_hint": null}
 
 Rules:
-- Amount must be a plain number. No symbols.
-- goal_hint should be a short keyword or name if mentioned, otherwise null.
-- If no amount is mentioned, return null for amount.
+- Amount as plain number. "2k" = 2000.
+- goal_hint: short keyword like "trip", "phone", "goa" — or null if not mentioned.
+- If no amount mentioned, return null for amount.
 - Respond ONLY with valid JSON. No markdown, no explanation."""
 
 # ─────────────────────────────────────────────────────────────────────────────
