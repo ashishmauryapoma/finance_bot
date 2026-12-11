@@ -1108,6 +1108,27 @@ def health():
     return jsonify({"status": "ok", "service": "telegram-finance-bot"})
 
 
+@flask_app.get("/test_dashboard")
+def test_dashboard():
+    """Debug route — tests matplotlib dashboard generation end-to-end."""
+    import traceback
+    try:
+        from analytics_handler import build_monthly_report
+        from sheets_handler import get_all_transactions
+        from datetime import datetime as _dt
+        raw = get_all_transactions()
+        now = _dt.now()
+        report = build_monthly_report(raw, now.year, now.month)
+        has_img = report.get("dashboard") is not None
+        return jsonify({
+            "ok": True,
+            "text_length": len(report.get("text", "")),
+            "dashboard_generated": has_img,
+        })
+    except Exception:
+        return jsonify({"ok": False, "error": traceback.format_exc()}), 500
+
+
 @flask_app.post("/webhook")
 def webhook():
     try:
