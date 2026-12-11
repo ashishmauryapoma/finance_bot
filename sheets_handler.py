@@ -320,6 +320,16 @@ def get_recent_transactions(user_id: str = None, limit: int = 10) -> list[dict]:
     return list(reversed(records))[:limit]
 
 
+def get_all_transactions() -> list[dict]:
+    """Return every transaction row as a list of dicts (oldest first)."""
+    ws         = _get_txn_sheet()
+    all_values = ws.get_all_values()
+    if len(all_values) < 2:
+        return []
+    header = all_values[0]
+    return [dict(zip(header, row)) for row in all_values[1:] if any(row)]
+
+
 def get_summary(user_id: str = None) -> dict:
     ws          = _get_txn_sheet()
     all_values  = ws.get_all_values()

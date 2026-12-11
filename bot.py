@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 from gemini_handler import extract_transaction, detect_goal_deposit
 from sheets_handler import (
-    append_transaction, get_recent_transactions,
+    append_transaction, get_recent_transactions, get_all_transactions,
     get_summary, get_balance,
     get_all_goals, get_goal_by_name, get_active_goals, get_completed_goals,
     create_goal, add_to_goal, break_goal, find_similar_goals, clear_goal_cache,
@@ -29,6 +29,10 @@ from sheets_handler import (
 from auth import verify_password, is_authenticated, set_authenticated, is_authorized_user
 from utils import format_summary, format_recent
 from goal_handler import format_goal_card, format_goal_complete, format_goals_list, format_goal_details
+from analytics_handler import (
+    build_weekly_report, build_monthly_report,
+    build_yearly_report, build_transactions_text, build_transactions_csv,
+)
 
 load_dotenv()
 
@@ -79,13 +83,14 @@ def _format_saved(row: dict) -> str:
 async def register_commands(app: Application) -> None:
     """Register bot commands with Telegram setMyCommands API."""
     commands = [
-        BotCommand("start", "Start bot & login"),
-        BotCommand("recent", "Show last 10 transactions"),
-        BotCommand("summary", "Monthly income/expense summary"),
-        BotCommand("balance", "View net balance & goals breakdown"),
-        BotCommand("goal", "Manage savings goals (set/add/view/break/list)"),
-        BotCommand("logout", "Log out from bot"),
-        BotCommand("help", "Show help & all available commands"),
+        BotCommand("start",        "Start bot & login"),
+        BotCommand("recent",       "Show last 10 transactions"),
+        BotCommand("summary",      "Visual reports: week / month / year / YYYY-MM"),
+        BotCommand("transactions", "Full transaction history: month / YYYY-MM"),
+        BotCommand("balance",      "View net balance"),
+        BotCommand("goal",         "Manage savings goals"),
+        BotCommand("logout",       "Log out from bot"),
+        BotCommand("help",         "Show help & all available commands"),
     ]
     
     try:
@@ -305,17 +310,157 @@ async def recent(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    /summary [week|month|year|YYYY-MM]
+    Route to the appropriate analytics report or fall back to legacy summary.
+    """
     user_id = str(update.effective_user.id)
     if not is_authenticated(user_id):
         await update.message.reply_text("🔐 Please /start first.")
         return
+
+    arg = context.args[0].lower() if context.args else ""
+
+    # Week report
+    if arg == "week":
+        await _summary_week(update)
+        return
+
+    # Year report
+    if arg == "year":
+        await _summary_year(update)
+        return
+
+    # Month report (current month)
+    if arg == "month":
+        await _summary_month(update, None, None)
+        return
+
+    # Custom month: YYYY-MM
+    if arg and len(arg) == 7 and arg[4] == "-":
+        try:
+            year  = int(arg[:4])
+            month = int(arg[5:7])
+            if 1 <= month <= 12:
+                await _summary_month(update, year, month)
+                return
+        except ValueError:
+            pass
+
+    # Legacy: default monthly text summary (no charts)
     await update.message.reply_text("⏳ Calculating summary...")
     try:
         data = get_summary(user_id)
         await update.message.reply_text(format_summary(data), parse_mode="Markdown")
     except Exception as e:
-        logger.error(f"Summary error: {e}")
+        logger.error(f"Summary error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not fetch. Try again later.")
+
+
+async def _summary_week(update: Update):
+    await update.message.reply_text("⏳ Generating weekly report...")
+    try:
+        raw   = get_all_transactions()
+        report = build_weekly_report(raw)
+        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        for chart_buf in report["charts"]:
+            await update.message.reply_photo(photo=chart_buf, caption=None)
+    except Exception as e:
+        logger.error(f"Weekly report error: {e}", exc_info=True)
+        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+
+
+async def _summary_month(update: Update, year: int | None, month: int | None):
+    if year is None or month is None:
+        now = datetime.now(_IST)
+        year, month = now.year, now.month
+    await update.message.reply_text("⏳ Generating monthly report...")
+    try:
+        raw    = get_all_transactions()
+        report = build_monthly_report(raw, year, month)
+        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        for chart_buf in report["charts"]:
+            await update.message.reply_photo(photo=chart_buf, caption=None)
+    except Exception as e:
+        logger.error(f"Monthly report error: {e}", exc_info=True)
+        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+
+
+async def _summary_year(update: Update):
+    year = datetime.now(_IST).year
+    await update.message.reply_text("⏳ Generating yearly report...")
+    try:
+        raw    = get_all_transactions()
+        report = build_yearly_report(raw, year)
+        await update.message.reply_text(report["text"], parse_mode="Markdown")
+        for chart_buf in report["charts"]:
+            await update.message.reply_photo(photo=chart_buf, caption=None)
+    except Exception as e:
+        logger.error(f"Yearly report error: {e}", exc_info=True)
+        await update.message.reply_text("⚠️ Could not generate report. Try again.")
+
+
+async def transactions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    /transactions [month|YYYY-MM]
+    Show full transaction history for a month.
+    """
+    user_id = str(update.effective_user.id)
+    if not is_authenticated(user_id):
+        await update.message.reply_text("🔐 Please /start first.")
+        return
+
+    arg = context.args[0].lower() if context.args else ""
+
+    year = month = None
+    if arg == "month":
+        now   = datetime.now(_IST)
+        year  = now.year
+        month = now.month
+    elif arg and len(arg) == 7 and arg[4] == "-":
+        try:
+            year  = int(arg[:4])
+            month = int(arg[5:7])
+            if not (1 <= month <= 12):
+                raise ValueError
+        except ValueError:
+            await update.message.reply_text(
+                "⚠️ Invalid month format. Use `YYYY-MM` like `2026-11`.",
+                parse_mode="Markdown",
+            )
+            return
+    else:
+        await update.message.reply_text(
+            "⚠️ *Usage:*\n"
+            "`/transactions month` — current month\n"
+            "`/transactions 2026-11` — specific month",
+            parse_mode="Markdown",
+        )
+        return
+
+    await update.message.reply_text("⏳ Fetching transactions...")
+    try:
+        raw      = get_all_transactions()
+        messages = build_transactions_text(raw, year, month)
+        for msg in messages:
+            await update.message.reply_text(msg, parse_mode="Markdown")
+
+        # If > 50 transactions, also offer CSV
+        from analytics_handler import _build_df, _month_range, _filter
+        df = _build_df(raw)
+        start, end = _month_range(year, month)
+        filtered   = _filter(df, start, end)
+        if len(filtered) > 50:
+            csv_buf, csv_name = build_transactions_csv(raw, year, month)
+            if csv_buf:
+                await update.message.reply_document(
+                    document=csv_buf,
+                    filename=csv_name,
+                    caption="📎 Full transaction history (CSV)",
+                )
+    except Exception as e:
+        logger.error(f"Transactions command error: {e}", exc_info=True)
+        await update.message.reply_text("⚠️ Could not fetch transactions. Try again.")
 
 
 async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -354,9 +499,17 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Just type any transaction naturally and it gets saved instantly.\n\n"
         "📋 *Transactions*\n"
         "/recent — Last 10 entries\n"
-        "/summary — Monthly summary\n"
-        "/balance — Net balance + goals breakdown\n\n"
-        "🎯 *Goal Tracker (Multiple Goals)*\n"
+        "/transactions month — All transactions this month\n"
+        "/transactions 2026\\-11 — Transactions for a specific month\n\n"
+        "📊 *Visual Reports*\n"
+        "/summary — This month's text summary\n"
+        "/summary week — Weekly report with charts\n"
+        "/summary month — Monthly report with charts\n"
+        "/summary year — Yearly report with charts\n"
+        "/summary 2026\\-11 — Report for a specific month\n\n"
+        "💰 *Balance*\n"
+        "/balance — Net balance + this month's breakdown\n\n"
+        "🎯 *Goal Tracker*\n"
         "/goal — Show all goals\n"
         "/goal list — List all goals\n"
         "/goal set <name> \\| <amount> \\| <deadline> — Create goal\n"
@@ -886,10 +1039,11 @@ conv = ConversationHandler(
 
 ptb_app.add_handler(conv)
 ptb_app.add_handler(CallbackQueryHandler(_goal_button_callback, pattern="^goal_"))
-ptb_app.add_handler(CommandHandler("logout",  logout))
-ptb_app.add_handler(CommandHandler("recent",  recent))
-ptb_app.add_handler(CommandHandler("summary", summary))
-ptb_app.add_handler(CommandHandler("balance", balance))
+ptb_app.add_handler(CommandHandler("logout",       logout))
+ptb_app.add_handler(CommandHandler("recent",       recent))
+ptb_app.add_handler(CommandHandler("summary",      summary))
+ptb_app.add_handler(CommandHandler("transactions", transactions))
+ptb_app.add_handler(CommandHandler("balance",      balance))
 ptb_app.add_handler(CommandHandler("help",    help_command))
 ptb_app.add_handler(CommandHandler("goal",    goal_router))
 ptb_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
