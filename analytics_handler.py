@@ -15,6 +15,12 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import matplotlib.gridspec as gridspec
 import matplotlib.ticker as mticker
+import matplotlib.font_manager as _fm
+# Pre-warm the font cache at import time so it doesn't stall the first request
+try:
+    _fm.fontManager.findfont("DejaVu Sans")
+except Exception:
+    pass
 import pandas as pd
 import numpy as np
 
