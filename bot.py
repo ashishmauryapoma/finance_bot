@@ -368,8 +368,8 @@ async def _send_text(update: Update, text: str, **kwargs):
 async def _summary_week(update: Update):
     await update.message.reply_text("⏳ Generating weekly report...")
     try:
-        raw    = get_all_transactions()
-        report = build_weekly_report(raw)
+        raw    = await asyncio.to_thread(get_all_transactions)
+        report = await asyncio.to_thread(build_weekly_report, raw)
         await _send_text(update, report["text"], parse_mode="Markdown")
         buf = report.get("dashboard")
         if buf:
@@ -392,8 +392,8 @@ async def _summary_month(update: Update, year: int | None, month: int | None):
         year, month = now.year, now.month
     await update.message.reply_text("⏳ Generating monthly report...")
     try:
-        raw    = get_all_transactions()
-        report = build_monthly_report(raw, year, month)
+        raw    = await asyncio.to_thread(get_all_transactions)
+        report = await asyncio.to_thread(build_monthly_report, raw, year, month)
         await _send_text(update, report["text"], parse_mode="Markdown")
         buf = report.get("dashboard")
         if buf:
@@ -414,8 +414,8 @@ async def _summary_year(update: Update):
     year = datetime.now(_IST).year
     await update.message.reply_text("⏳ Generating yearly report...")
     try:
-        raw    = get_all_transactions()
-        report = build_yearly_report(raw, year)
+        raw    = await asyncio.to_thread(get_all_transactions)
+        report = await asyncio.to_thread(build_yearly_report, raw, year)
         await _send_text(update, report["text"], parse_mode="Markdown")
         buf = report.get("dashboard")
         if buf:

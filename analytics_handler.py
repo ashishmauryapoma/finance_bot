@@ -6,7 +6,9 @@ Layout: header → 4 metric cards → 2×2 chart grid → insights bar.
 """
 
 import io
+import gc
 import logging
+import asyncio
 from datetime import datetime, timezone, timedelta, date
 
 import matplotlib
@@ -95,10 +97,11 @@ def _build_df(raw_rows: list) -> pd.DataFrame:
 
 def _fig_to_bytes(fig) -> io.BytesIO:
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=130, bbox_inches="tight",
+    fig.savefig(buf, format="png", dpi=95, bbox_inches="tight",
                 facecolor=_DASHBOARD_BG, edgecolor="none")
     buf.seek(0)
     plt.close(fig)
+    gc.collect()   # free matplotlib's internal C buffers immediately
     return buf
 
 
@@ -354,10 +357,10 @@ def _build_dashboard(title: str, subtitle: str,
     avg_daily      = cur["expense"] / days_in_period
     savings_pct    = cur["net"] / cur["income"] * 100 if cur["income"] > 0 else 0.0
 
-    fig = plt.figure(figsize=(16, 11), facecolor=_DASHBOARD_BG)
+    fig = plt.figure(figsize=(12, 8), facecolor=_DASHBOARD_BG)
     outer = gridspec.GridSpec(
         4, 1, figure=fig,
-        height_ratios=[0.9, 1.1, 5.5, 0.9],
+        height_ratios=[0.8, 1.0, 5.0, 0.8],
         hspace=0.35, left=0.04, right=0.96, top=0.97, bottom=0.03,
     )
 
@@ -412,8 +415,7 @@ def _build_dashboard(title: str, subtitle: str,
 # Public report builders
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_weekly_report(raw_rows: list) -> dict:
-    df = _build_df(raw_rows)
+def build_weekly_report(raw_rows: list) -> dict:    df = _build_df(raw_rows)
     start, end = _week_range()
     ps,   pe   = _prev_week_range()
     cur  = _aggregate(_filter(df, start, end))
