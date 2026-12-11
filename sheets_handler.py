@@ -56,7 +56,15 @@ def _connect():
     if not spreadsheet_id:
         raise ValueError("SPREADSHEET_ID not set.")
 
-    creds        = Credentials.from_service_account_file(creds_path, scopes=SCOPES)
+    # Support both a file path and inline JSON content in the env var
+    if creds_path.strip().startswith("{"):
+        import json
+        creds = Credentials.from_service_account_info(
+            json.loads(creds_path), scopes=SCOPES
+        )
+    else:
+        creds = Credentials.from_service_account_file(creds_path, scopes=SCOPES)
+
     _client      = gspread.authorize(creds)
     _spreadsheet = _client.open_by_key(spreadsheet_id)
     return _spreadsheet
