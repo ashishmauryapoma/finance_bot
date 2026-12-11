@@ -415,7 +415,8 @@ def _build_dashboard(title: str, subtitle: str,
 # Public report builders
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_weekly_report(raw_rows: list) -> dict:    df = _build_df(raw_rows)
+def build_weekly_report(raw_rows: list) -> dict:
+    df = _build_df(raw_rows)
     start, end = _week_range()
     ps,   pe   = _prev_week_range()
     cur  = _aggregate(_filter(df, start, end))
