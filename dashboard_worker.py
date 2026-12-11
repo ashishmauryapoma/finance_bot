@@ -365,9 +365,9 @@ def render_transactions(payload: dict) -> bytes:
             ax_tbl.text(cx, y, hdr, fontsize=7.5, color=_HEADER_BG,
                         weight="bold", va="top", transform=ax_tbl.transAxes)
 
-        ax_tbl.axhline(y=y - 0.015, xmin=0.0, xmax=1.0,
-                       color=_GRID_LIGHT, linewidth=0.8,
-                       transform=ax_tbl.transAxes)
+        ax_tbl.plot([0.0, 1.0], [y - 0.015, y - 0.015],
+                    color=_GRID_LIGHT, linewidth=0.8,
+                    transform=ax_tbl.transAxes, clip_on=False)
 
         # Data rows — max 20 to keep readable
         row_h = 0.044
