@@ -340,7 +340,7 @@ def build_transactions_image(raw_rows: list, year: int, month: int) -> io.BytesI
         "count":       len(rows),
         "by_category": dict(sorted(by_cat.items(), key=lambda x: x[1], reverse=True)),
         "by_date":     dict(by_date),
-        "rows":        rows[:30],   # top 30 for the table (keep payload small)
+        "rows":        rows[:40],   # top 40 for the table
     })
 
 
