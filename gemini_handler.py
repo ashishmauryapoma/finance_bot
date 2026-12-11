@@ -20,107 +20,22 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 
 EXPENSE_CATEGORIES = [
-    "Rent",
-    "Home Loan / Mortgage",
-    "Electricity Bill",
-    "Water Bill",
-    "Gas Cylinder / Gas Bill",
-    "Internet / Wi-Fi",
-    "Mobile Recharge",
-    "Groceries",
-    "Vegetables & Fruits",
-    "Milk & Dairy",
-    "Eating Out / Restaurants",
-    "Fast Food",
-    "Tea / Coffee",
-    "Snacks",
-    "Fuel / Petrol",
-    "Public Transport",
-    "Cab / Taxi",
-    "Vehicle Maintenance",
-    "Car Insurance",
-    "Bike Insurance",
-    "Medical Bills",
-    "Medicines",
-    "Health Insurance",
-    "Gym Membership",
-    "Sports Expenses",
-    "School Fees",
-    "College Fees",
-    "Online Courses",
-    "Books & Stationery",
-    "Clothing",
-    "Shoes & Footwear",
-    "Personal Care",
-    "Haircut / Salon",
-    "Cosmetics",
-    "Entertainment",
-    "OTT Subscriptions",
-    "Movie Tickets",
-    "Gaming",
-    "Travel",
-    "Hotel Stay",
-    "Gifts",
-    "Donations / Charity",
-    "Festivals & Celebrations",
-    "EMI Payments",
-    "Credit Card Bill",
-    "Taxes",
-    "Household Items",
-    "Furniture",
-    "Electronics Repair",
-    "Other",
+    "Food & Drinks",       # groceries, eating out, chai, snacks, milk, vegetables
+    "Transport",           # fuel, cab, auto, bus, metro, vehicle maintenance
+    "Housing & Utilities", # rent, electricity, water, gas, internet, mobile recharge
+    "Health",              # medicines, doctor, hospital, gym, health insurance
+    "Shopping",            # clothing, shoes, cosmetics, household items, electronics
+    "Entertainment",       # movies, OTT, gaming, travel, hotel, outings
+    "Other",               # anything that doesn't fit above
 ]
 
 INCOME_CATEGORIES = [
-    "Salary",
-    "Freelancing",
-    "Side Hustle",
-    "Bonus",
-    "Overtime Pay",
-    "Commission",
-    "Incentives",
-    "Tips",
-    "Rental Income",
-    "Interest from Bank",
-    "Fixed Deposit Interest",
-    "Dividends",
-    "Stock Market Profit",
-    "Mutual Fund Returns",
-    "Cryptocurrency Profit",
-    "Pension",
-    "Scholarship",
-    "Stipend",
-    "Cashback Rewards",
-    "Refunds",
-    "Gift Received",
-    "Pocket Money",
-    "Allowance",
-    "Royalties",
-    "Affiliate Marketing",
-    "YouTube Revenue",
-    "Blogging Income",
-    "Ad Revenue",
-    "Online Course Sales",
-    "E-book Sales",
-    "Consulting Income",
-    "Coaching / Tuition",
-    "Farming Income",
-    "Livestock Sales",
-    "Reselling Profit",
-    "Cashback from Credit Card",
-    "Lottery Winnings",
-    "Insurance Claim",
-    "Government Benefits",
-    "Tax Refund",
-    "Crowdfunding Received",
-    "Sponsorship Income",
-    "Event Earnings",
-    "Photography Income",
-    "App Revenue",
-    "Software Sales",
-    "Donation Received",
-    "Profit Sharing",
+    "Salary",              # monthly pay, wages
+    "Business",            # freelancing, consulting, side hustle, reselling
+    "Investment Returns",  # dividends, FD interest, mutual funds, stock profit
+    "Pocket Money",        # allowance, cash from family
+    "Refunds & Cashback",  # refunds, cashback, insurance claim, tax refund
+    "Other Income",        # gifts, lottery, government benefits, misc
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -146,7 +61,7 @@ INCOME categories (use one of these exactly if type is income):
 
 Rules:
 - Always pick the CLOSEST matching category from the list. Never invent a new category.
-- If nothing fits even loosely, use "Other" for expense or "Business Income" for income.
+- If nothing fits even loosely, use "Other" for expense or "Other Income" for income.
 - Amount must be a plain number (e.g. 500, 1200.50). No commas, no symbols.
 - If no amount is mentioned, return null for amount.
 - Note should be concise (max 10 words), in English.
@@ -247,7 +162,7 @@ def _validate_category(txn_type: str, category: str) -> str:
             return c
 
     logger.warning(f"Category '{category}' not in list for type '{txn_type}', using fallback.")
-    return "Other" if txn_type == "expense" else "Business Income"
+    return "Other" if txn_type == "expense" else "Other Income"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
