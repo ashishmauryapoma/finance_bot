@@ -64,7 +64,7 @@ def format_confirmation(row: dict) -> str:
 def format_recent(rows: list) -> str:
     """Format recent transactions list."""
     if not rows:
-        return "📭 *No transactions found.*\n\nStart by sending a transaction like:\n`Spent 500 on petrol`"
+        return "📭 *No transactions found.*"
 
     lines = ["📋 *Recent Transactions*\n" + "─" * 28]
 
