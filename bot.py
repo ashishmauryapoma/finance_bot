@@ -50,7 +50,14 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN not set.")
 
-ptb_app: Application = Application.builder().token(TOKEN).build()
+from telegram.request import HTTPXRequest
+
+ptb_app: Application = (
+    Application.builder()
+    .token(TOKEN)
+    .request(HTTPXRequest(connect_timeout=20, read_timeout=30, write_timeout=30))
+    .build()
+)
 
 def _ist_now() -> datetime:
     return datetime.now(tz=_IST)
