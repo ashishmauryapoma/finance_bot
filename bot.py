@@ -958,21 +958,30 @@ def webhook():
 
 @flask_app.get("/set_webhook")
 def set_webhook():
+    import requests as req
     url = os.getenv("WEBHOOK_URL", "").rstrip("/")
     if not url:
         return jsonify({"error": "WEBHOOK_URL not set"}), 400
     full = f"{url}/webhook"
-    _loop.run_until_complete(ptb_app.bot.set_webhook(
-        url=full,
-        allowed_updates=["message", "callback_query", "inline_query"],
-    ))
-    return jsonify({"ok": True, "webhook_url": full})
+    resp = req.post(
+        f"https://api.telegram.org/bot{TOKEN}/setWebhook",
+        json={
+            "url": full,
+            "allowed_updates": ["message", "callback_query", "inline_query"],
+        },
+        timeout=30,
+    )
+    return jsonify(resp.json())
 
 
 @flask_app.get("/delete_webhook")
 def delete_webhook():
-    _loop.run_until_complete(ptb_app.bot.delete_webhook())
-    return jsonify({"ok": True})
+    import requests as req
+    resp = req.post(
+        f"https://api.telegram.org/bot{TOKEN}/deleteWebhook",
+        timeout=30,
+    )
+    return jsonify(resp.json())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
