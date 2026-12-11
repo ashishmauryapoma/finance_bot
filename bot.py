@@ -32,6 +32,7 @@ from goal_handler import format_goal_card, format_goal_complete, format_goals_li
 from analytics_handler import (
     build_weekly_report, build_monthly_report,
     build_yearly_report, build_transactions_text, build_transactions_csv,
+    build_transactions_image,
 )
 
 load_dotenv()
@@ -472,18 +473,29 @@ async def transactions(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text("⏳ Fetching transactions...")
     try:
-        raw      = get_all_transactions()
+        raw      = await asyncio.to_thread(get_all_transactions)
         messages = build_transactions_text(raw, year, month)
         for msg in messages:
             if msg and msg.strip():
                 await update.message.reply_text(msg, parse_mode="Markdown")
 
-        # If > 50 transactions, also offer CSV
-        from analytics_handler import _build_df, _month_range, _filter
-        df = _build_df(raw)
-        start, end = _month_range(year, month)
-        filtered   = _filter(df, start, end)
-        if len(filtered) > 50:
+        # Send dashboard image
+        try:
+            buf = await asyncio.to_thread(build_transactions_image, raw, year, month)
+            buf.seek(0)
+            await update.message.reply_photo(
+                photo=buf,
+                caption=f"📊 Transactions Dashboard",
+            )
+        except Exception as img_err:
+            logger.error(f"Transactions image error: {img_err}", exc_info=True)
+            await update.message.reply_text(
+                f"⚠️ Dashboard image failed: {type(img_err).__name__}: {img_err}"
+            )
+
+        # CSV for large histories
+        total = sum(1 for _ in messages)   # rough count already in text
+        if len(raw) > 50:
             csv_buf, csv_name = build_transactions_csv(raw, year, month)
             if csv_buf:
                 await update.message.reply_document(

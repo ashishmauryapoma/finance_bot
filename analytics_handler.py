@@ -292,6 +292,58 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
 # Transaction history helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
+def build_transactions_image(raw_rows: list, year: int, month: int) -> io.BytesIO:
+    """
+    Build a transactions dashboard image for the given month.
+    Returns a BytesIO PNG, or raises on failure.
+    """
+    start, end  = _month_range(year, month)
+    month_label = start.strftime("%B %Y")
+
+    rows = []
+    for row in raw_rows:
+        d = _parse_date(str(row.get("Date", "")))
+        if d is None or not (start <= d <= end):
+            continue
+        try:
+            amt = float(str(row.get("Amount", 0)).replace(",", "").strip())
+        except (ValueError, TypeError):
+            continue
+        rows.append({
+            "date":     d.isoformat(),
+            "type":     str(row.get("Type", "expense")).strip().lower(),
+            "category": str(row.get("Category", "Other")).strip() or "Other",
+            "amount":   amt,
+            "note":     str(row.get("Note", ""))[:40],
+        })
+
+    rows.sort(key=lambda r: r["date"], reverse=True)
+
+    income  = sum(r["amount"] for r in rows if r["type"] == "income")
+    expense = sum(r["amount"] for r in rows if r["type"] != "income")
+
+    by_cat: dict[str, float] = defaultdict(float)
+    by_date: dict[str, float] = defaultdict(float)
+    for r in rows:
+        if r["type"] != "income":
+            by_cat[r["category"]] += r["amount"]
+            by_date[r["date"]]    += r["amount"]
+
+    return _render_dashboard({
+        "mode":        "transactions",
+        "month_label": month_label,
+        "date_start":  start.isoformat(),
+        "date_end":    end.isoformat(),
+        "income":      round(income, 2),
+        "expense":     round(expense, 2),
+        "net":         round(income - expense, 2),
+        "count":       len(rows),
+        "by_category": dict(sorted(by_cat.items(), key=lambda x: x[1], reverse=True)),
+        "by_date":     dict(by_date),
+        "rows":        rows[:30],   # top 30 for the table (keep payload small)
+    })
+
+
 def build_transactions_text(raw_rows: list, year: int, month: int) -> list:
     start, end  = _month_range(year, month)
     month_label = start.strftime("%B %Y")

@@ -273,10 +273,153 @@ def render(payload: dict) -> bytes:
     return buf.getvalue()
 
 
+def render_transactions(payload: dict) -> bytes:
+    """
+    Transactions dashboard layout:
+      Row 0 — header (title + period)
+      Row 1 — 3 summary cards (income / expenses / net)
+      Row 2 — left: donut by category  |  right: daily spending bar
+      Row 3 — recent transactions table
+    """
+    month_label = payload["month_label"]
+    date_start  = payload["date_start"]
+    date_end    = payload["date_end"]
+    income      = payload["income"]
+    expense     = payload["expense"]
+    net         = payload["net"]
+    count       = payload["count"]
+    by_category = payload["by_category"]
+    by_date     = payload["by_date"]
+    rows        = payload["rows"]          # list of {date, type, category, amount, note}
+
+    generated_at = datetime.now(_IST).strftime("%d %b %Y, %I:%M %p IST")
+    net_color    = _SAVINGS_TEAL if net >= 0 else _EXPENSE_RED
+
+    fig = plt.figure(figsize=(10, 10), facecolor=_DASHBOARD_BG)
+    outer = gridspec.GridSpec(
+        4, 1, figure=fig,
+        height_ratios=[0.65, 0.75, 3.2, 4.0],
+        hspace=0.30, left=0.04, right=0.96, top=0.97, bottom=0.03,
+    )
+
+    # ── Header ────────────────────────────────────────────────────────────────
+    _draw_header(fig.add_subplot(outer[0]),
+                 f"Transactions — {month_label}",
+                 f"{count} transaction{'s' if count != 1 else ''}  •  "
+                 f"{date_start} to {date_end}",
+                 generated_at)
+
+    # ── 3 summary cards ───────────────────────────────────────────────────────
+    card_gs = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=outer[1], wspace=0.28)
+    for col, (lbl, val, col_c) in enumerate([
+        ("Total Income",   _inr(income),  _INCOME_GREEN),
+        ("Total Expenses", _inr(expense), _EXPENSE_RED),
+        ("Net",            _inr(net),     net_color),
+    ]):
+        _draw_card(fig.add_subplot(card_gs[col]), lbl, val, col_c)
+
+    # ── Charts row ────────────────────────────────────────────────────────────
+    chart_gs = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=outer[2], wspace=0.28)
+
+    _plot_donut(fig.add_subplot(chart_gs[0]), by_category, "Expenses by Category")
+
+    # Daily spending bar chart
+    ax_bar = fig.add_subplot(chart_gs[1])
+    if by_date:
+        dates  = sorted(by_date.keys())
+        values = [by_date[d] for d in dates]
+        # Show only day numbers on x-axis
+        labels = [d[8:10] for d in dates]  # "2026-12-05" → "05"
+        step   = max(1, len(dates) // 10)
+        x      = list(range(len(dates)))
+        ax_bar.bar(x, values, color=_EXPENSE_RED, alpha=0.75, zorder=3)
+        ax_bar.set_xticks(x[::step])
+        ax_bar.set_xticklabels(labels[::step], fontsize=6.5, color=_TEXT_DARK)
+        _style_ax(ax_bar, "Daily Spending")
+    else:
+        ax_bar.text(0.5, 0.5, "No expense data", ha="center", va="center",
+                    transform=ax_bar.transAxes, color=_TEXT_DARK, fontsize=10)
+        ax_bar.axis("off")
+        ax_bar.set_title("Daily Spending", fontsize=9, color=_TEXT_DARK,
+                         weight="bold", pad=6)
+
+    # ── Transactions table ────────────────────────────────────────────────────
+    ax_tbl = fig.add_subplot(outer[3])
+    ax_tbl.axis("off")
+    ax_tbl.set_facecolor(_DASHBOARD_BG)
+
+    if rows:
+        ax_tbl.text(0.0, 0.98, "📋  Recent Transactions",
+                    fontsize=9, color=_TEXT_DARK, weight="bold",
+                    va="top", transform=ax_tbl.transAxes)
+
+        col_widths = [0.11, 0.09, 0.26, 0.14, 0.40]
+        headers    = ["Date", "Type", "Category", "Amount", "Note"]
+        col_x      = [0.0]
+        for w in col_widths[:-1]:
+            col_x.append(col_x[-1] + w)
+
+        # Header row
+        y = 0.90
+        for hdr, cx in zip(headers, col_x):
+            ax_tbl.text(cx, y, hdr, fontsize=7.5, color=_HEADER_BG,
+                        weight="bold", va="top", transform=ax_tbl.transAxes)
+
+        ax_tbl.axhline(y=y - 0.015, xmin=0.0, xmax=1.0,
+                       color=_GRID_LIGHT, linewidth=0.8,
+                       transform=ax_tbl.transAxes)
+
+        # Data rows — max 20 to keep readable
+        row_h = 0.044
+        for i, r in enumerate(rows[:20]):
+            yr = y - 0.04 - i * row_h
+            if yr < 0.02:
+                break
+            bg = "#f0f4f8" if i % 2 == 0 else _DASHBOARD_BG
+            ax_tbl.add_patch(mpatches.FancyBboxPatch(
+                (0.0, yr - 0.005), 1.0, row_h - 0.004,
+                boxstyle="square,pad=0", facecolor=bg, edgecolor="none",
+                transform=ax_tbl.transAxes, zorder=0,
+            ))
+            t_color = _INCOME_GREEN if r["type"] == "income" else _EXPENSE_RED
+            sign    = "+" if r["type"] == "income" else "-"
+            cells   = [
+                r["date"][5:],          # MM-DD
+                r["type"].capitalize(),
+                r["category"][:22],
+                f"{sign}{_inr(r['amount'])}",
+                r["note"][:35] if r["note"] else "—",
+            ]
+            for cell, cx in zip(cells, col_x):
+                ax_tbl.text(cx, yr + row_h * 0.35, cell,
+                            fontsize=6.8, color=t_color if cx == col_x[3] else _TEXT_DARK,
+                            va="center", transform=ax_tbl.transAxes)
+
+        if len(rows) > 20:
+            ax_tbl.text(0.5, 0.01, f"… and {len(rows) - 20} more transactions",
+                        ha="center", fontsize=7, color="#7f8c8d",
+                        style="italic", transform=ax_tbl.transAxes)
+    else:
+        ax_tbl.text(0.5, 0.5, "No transactions found for this period.",
+                    ha="center", va="center", fontsize=11,
+                    color="#7f8c8d", transform=ax_tbl.transAxes)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90, bbox_inches="tight",
+                facecolor=_DASHBOARD_BG, edgecolor="none")
+    plt.close(fig)
+    gc.collect()
+    return buf.getvalue()
+
+
 if __name__ == "__main__":
     try:
-        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        png_bytes = render(payload)
+        payload   = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        mode      = payload.get("mode", "summary")
+        if mode == "transactions":
+            png_bytes = render_transactions(payload)
+        else:
+            png_bytes = render(payload)
         sys.stdout.buffer.write(png_bytes)
         sys.stdout.buffer.flush()
     except Exception as e:
