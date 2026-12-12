@@ -1115,6 +1115,12 @@ logger.info("PTB app initialised.")
 _loop.run_until_complete(register_commands(ptb_app))
 logger.info("Bot command menu registered.")
 
+# Keep the event loop running in a background thread so
+# run_coroutine_threadsafe() works from Flask's sync worker threads.
+_loop_thread = threading.Thread(target=_loop.run_forever, daemon=True)
+_loop_thread.start()
+logger.info("Event loop thread started.")
+
 
 def _auto_register_webhook() -> None:
     """
@@ -1189,12 +1195,17 @@ def webhook():
     try:
         payload = request.get_json(force=True)
         update  = Update.de_json(payload, ptb_app.bot)
-        # Schedule processing in background so we return 200 to Telegram immediately.
-        # Telegram times out at ~5 s; Gemini calls can take longer, causing retries.
-        threading.Thread(
-            target=lambda: _loop.run_until_complete(ptb_app.process_update(update)),
-            daemon=True,
-        ).start()
+        # Submit to the event loop from this thread without blocking.
+        # run_coroutine_threadsafe is thread-safe; run_until_complete is not.
+        future = asyncio.run_coroutine_threadsafe(
+            ptb_app.process_update(update), _loop
+        )
+        # Optional: log if the coroutine itself raises
+        def _on_done(f):
+            exc = f.exception()
+            if exc:
+                logger.error(f"process_update error: {exc}", exc_info=exc)
+        future.add_done_callback(_on_done)
     except Exception as e:
         logger.error(f"Webhook error: {e}", exc_info=True)
     return jsonify({"ok": True})
