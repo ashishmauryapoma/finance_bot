@@ -163,8 +163,7 @@ def _get_model_chain() -> list[str]:
     defaults = [
         "gemini-4-hydrogen",
         "gemini-4-carbon",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
+        "gemini-3.5-flash-lite",
     ]
     if fallback and fallback not in chain:
         chain.append(fallback)
