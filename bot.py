@@ -1117,6 +1117,8 @@ logger.info("Bot command menu registered.")
 
 # Keep the event loop running in a background thread so
 # run_coroutine_threadsafe() works from Flask's sync worker threads.
+# In production (gunicorn), gunicorn_conf.py post_fork restarts this
+# in each worker after forking. This covers local dev / direct execution.
 _loop_thread = threading.Thread(target=_loop.run_forever, daemon=True)
 _loop_thread.start()
 logger.info("Event loop thread started.")
