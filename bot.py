@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import threading
 from datetime import datetime, timezone, timedelta
 
 from flask import Flask, request, jsonify
@@ -1188,7 +1189,12 @@ def webhook():
     try:
         payload = request.get_json(force=True)
         update  = Update.de_json(payload, ptb_app.bot)
-        _loop.run_until_complete(ptb_app.process_update(update))
+        # Schedule processing in background so we return 200 to Telegram immediately.
+        # Telegram times out at ~5 s; Gemini calls can take longer, causing retries.
+        threading.Thread(
+            target=lambda: _loop.run_until_complete(ptb_app.process_update(update)),
+            daemon=True,
+        ).start()
     except Exception as e:
         logger.error(f"Webhook error: {e}", exc_info=True)
     return jsonify({"ok": True})
