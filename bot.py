@@ -1114,6 +1114,39 @@ logger.info("PTB app initialised.")
 _loop.run_until_complete(register_commands(ptb_app))
 logger.info("Bot command menu registered.")
 
+
+def _auto_register_webhook() -> None:
+    """
+    Automatically register the Telegram webhook on every startup.
+    Requires WEBHOOK_URL env var to be set.
+    Runs synchronously at import time so it completes before gunicorn starts serving.
+    """
+    import requests as _req
+    webhook_base = os.getenv("WEBHOOK_URL", "").rstrip("/")
+    if not webhook_base:
+        logger.warning("WEBHOOK_URL not set — skipping auto webhook registration.")
+        return
+    full_url = f"{webhook_base}/webhook"
+    try:
+        resp = _req.post(
+            f"https://api.telegram.org/bot{TOKEN}/setWebhook",
+            json={
+                "url": full_url,
+                "allowed_updates": ["message", "callback_query", "inline_query"],
+            },
+            timeout=15,
+        )
+        data = resp.json()
+        if data.get("ok"):
+            logger.info(f"✅ Webhook auto-registered: {full_url}")
+        else:
+            logger.error(f"Webhook registration failed: {data}")
+    except Exception as exc:
+        logger.error(f"Webhook auto-registration error: {exc}", exc_info=True)
+
+
+_auto_register_webhook()
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Flask app
 # ─────────────────────────────────────────────────────────────────────────────
