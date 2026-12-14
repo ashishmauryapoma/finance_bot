@@ -1,6 +1,6 @@
 """
-Gemini handler — extract structured transaction data from natural language.
-Uses gemini-4-neon (primary) with gemini-4-hydrogen and gemini-4-carbon as fallbacks.
+AI handler — extract structured transaction data from natural language.
+Uses Groq API (primary: llama-3.3-70b-versatile, fallback: llama3-8b-8192).
 """
 
 import os
@@ -8,8 +8,7 @@ import json
 import asyncio
 import logging
 import time
-from google import genai
-from google.genai import types
+from groq import Groq
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -39,7 +38,7 @@ INCOME_CATEGORIES = [
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Prompt builder
+# Prompts
 # ─────────────────────────────────────────────────────────────────────────────
 
 _EXPENSE_LIST = "\n".join(f"  - {c}" for c in EXPENSE_CATEGORIES)
@@ -124,46 +123,40 @@ Rules:
 - Respond ONLY with valid JSON. No markdown, no explanation."""
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Gemini client (lazy singleton)
+# Groq client (lazy singleton)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_client: genai.Client | None = None
+_client: Groq | None = None
 
 
-def _get_client() -> genai.Client:
+def _get_client() -> Groq:
     global _client
     if _client is None:
-        api_key = os.getenv("GEMINI_API_KEY")
+        api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
-            raise ValueError("GEMINI_API_KEY is not set.")
-        _client = genai.Client(api_key=api_key)
+            raise ValueError("GROQ_API_KEY is not set.")
+        _client = Groq(api_key=api_key)
     return _client
 
 
 def _get_model_chain() -> list[str]:
     """
-    Returns the ordered list of models to try, primary first.
-    Reads from env vars; falls back to sensible defaults.
-
-    GEMINI_MODEL          — primary (default: gemini-3.5-flash-lite)
-    GEMINI_FALLBACK_MODEL — override the entire chain as comma-separated list,
-                            e.g. "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-2.0-flash-exp"
+    Returns the ordered list of Groq models to try, primary first.
+    GROQ_MODEL env var overrides the primary.
+    GROQ_FALLBACK_MODEL can be a comma-separated full chain override.
     """
-    chain_env = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
-    if chain_env:
-        # If the env var contains commas, treat it as the full chain
-        if "," in chain_env:
-            return [m.strip() for m in chain_env.split(",") if m.strip()]
+    chain_env = os.getenv("GROQ_FALLBACK_MODEL", "").strip()
+    if chain_env and "," in chain_env:
+        return [m.strip() for m in chain_env.split(",") if m.strip()]
 
-    primary  = os.getenv("GEMINI_MODEL", "gemini-4-neon").strip()
-    fallback = chain_env  # single value
+    primary  = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    fallback = chain_env
 
     chain = [primary]
-    # Built-in fallbacks after the primary
     defaults = [
-        "gemini-4-hydrogen",
-        "gemini-4-carbon",
-        "gemini-3.5-flash-lite",
+        "llama-3.1-8b-instant",
+        "llama3-8b-8192",
+        "gemma2-9b-it",
     ]
     if fallback and fallback not in chain:
         chain.append(fallback)
@@ -175,24 +168,16 @@ def _get_model_chain() -> list[str]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Category validator — ensure Gemini's response matches your list exactly
+# Category validator
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _validate_category(txn_type: str, category: str) -> str:
-    """
-    If Gemini returns a category not in the list, fall back to the closest
-    match by checking if any list item contains the returned string or vice
-    versa.  Falls back to 'Other' / 'Business Income' if nothing matches.
-    """
     cat_lower  = category.strip().lower()
     candidates = EXPENSE_CATEGORIES if txn_type == "expense" else INCOME_CATEGORIES
 
-    # Exact match (case-insensitive)
     for c in candidates:
         if c.lower() == cat_lower:
             return c
-
-    # Partial match
     for c in candidates:
         if cat_lower in c.lower() or c.lower() in cat_lower:
             return c
@@ -202,14 +187,10 @@ def _validate_category(txn_type: str, category: str) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Retry helper — exponential backoff for 429 / 5xx
+# Retry / model-chain helper
 # ─────────────────────────────────────────────────────────────────────────────
 
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-
-
 def _is_retryable(exc: Exception) -> bool:
-    """Return True if the exception looks like a transient API error."""
     msg = str(exc).lower()
     for code in ("429", "500", "502", "503", "504", "rate limit", "quota",
                  "service unavailable", "timeout", "connection"):
@@ -219,39 +200,30 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def _call_with_chain(fn, *args, **kwargs):
-    """
-    Try each model in the chain in order.
-    For each model:
-      - Attempt up to 2 tries with a short backoff on transient errors.
-      - On success, return immediately.
-      - On a retryable error after all tries, move to the next model.
-      - On a non-retryable error, raise immediately (no point trying other models).
-    Raises the last exception if every model in the chain fails.
-    """
-    chain     = _get_model_chain()
-    last_exc: Exception | None = None
+    """Try each model in the chain with up to 2 attempts each."""
+    chain    = _get_model_chain()
+    last_exc = None
 
     for model in chain:
         delay = 1.5
-        for attempt in range(2):          # 2 tries per model before moving on
+        for attempt in range(2):
             try:
-                logger.info(f"Gemini: trying model '{model}' (attempt {attempt + 1})")
+                logger.info(f"Groq: trying model '{model}' (attempt {attempt + 1})")
                 return fn(*args, model_override=model, **kwargs)
             except Exception as exc:
                 last_exc = exc
                 if not _is_retryable(exc):
-                    # Hard error (auth, bad request, etc.) — stop immediately
                     raise
                 if attempt == 0:
                     logger.warning(
-                        f"Gemini model '{model}' attempt {attempt + 1} failed: "
+                        f"Groq model '{model}' attempt {attempt + 1} failed: "
                         f"{exc!r} — retrying in {delay:.1f}s"
                     )
                     time.sleep(delay)
                     delay = min(delay * 2, 10.0)
                 else:
                     logger.warning(
-                        f"Gemini model '{model}' exhausted after 2 attempts — "
+                        f"Groq model '{model}' exhausted after 2 attempts — "
                         f"switching to next model"
                     )
 
@@ -259,20 +231,15 @@ def _call_with_chain(fn, *args, **kwargs):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Raw JSON extractor — strips accidental markdown fences
+# JSON parser — strips accidental markdown fences
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _parse_json_response(raw: str) -> dict:
-    """
-    Parse a JSON string from Gemini.  Strips ```json ... ``` fences if present.
-    Raises json.JSONDecodeError on malformed input.
-    """
     text = raw.strip()
     if text.startswith("```"):
         lines = text.split("\n")
-        # Drop first line (``` or ```json) and last line (```)
         inner = lines[1:-1] if lines[-1].strip() == "```" else lines[1:]
-        text = "\n".join(inner).strip()
+        text  = "\n".join(inner).strip()
     return json.loads(text)
 
 
@@ -292,33 +259,27 @@ async def detect_goal_deposit(text: str) -> dict | None:
     client = _get_client()
 
     def _sync_call(model_override=None):
-        response = client.models.generate_content(
+        response = client.chat.completions.create(
             model=model_override,
-            contents=text,
-            config=types.GenerateContentConfig(
-                system_instruction=GOAL_DETECT_PROMPT,
-                response_mime_type="application/json",
-                max_output_tokens=200,
-            ),
+            messages=[
+                {"role": "system", "content": GOAL_DETECT_PROMPT},
+                {"role": "user",   "content": text},
+            ],
+            response_format={"type": "json_object"},
+            max_tokens=200,
+            temperature=0,
         )
-        # response.text is None when Gemini uses AFC / function-calling instead of text
-        result = response.text
-        if result is None:
-            logger.warning("Gemini goal detect returned None (AFC response) — treating as not a goal deposit")
-            return '{"is_goal_deposit": false, "amount": null, "goal_hint": null}'
-        return result
+        return response.choices[0].message.content
 
     try:
         raw  = await asyncio.to_thread(_call_with_chain, _sync_call)
-        logger.debug(f"Gemini goal detect response: {raw!r}")
-        data = _parse_json_response(raw)
-        return data
+        logger.debug(f"Groq goal detect response: {raw!r}")
+        return _parse_json_response(raw)
     except json.JSONDecodeError as e:
         logger.error(f"Goal detect JSON parse error: {e} | raw: {raw!r}")
         return None
     except ValueError as e:
-        # GEMINI_API_KEY not set
-        logger.error(f"Gemini configuration error: {e}")
+        logger.error(f"Groq configuration error: {e}")
         raise
     except Exception as e:
         logger.error(f"Goal detect API error: {e}")
@@ -330,7 +291,6 @@ async def extract_transaction(text: str) -> dict | None:
     Parse a natural-language transaction message.
     Returns a dict with keys: type, category, amount, note
     Returns None if the message is not a transaction or amount is missing.
-    Raises on non-retryable API errors (lets bot.py catch and report).
     """
     if not text or not text.strip():
         return None
@@ -338,33 +298,27 @@ async def extract_transaction(text: str) -> dict | None:
     client = _get_client()
 
     def _sync_call(model_override=None):
-        response = client.models.generate_content(
+        response = client.chat.completions.create(
             model=model_override,
-            contents=text,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                max_output_tokens=300,
-            ),
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user",   "content": text},
+            ],
+            response_format={"type": "json_object"},
+            max_tokens=300,
+            temperature=0,
         )
-        # response.text is None when Gemini uses AFC / function-calling instead of text
-        result = response.text
-        if result is None:
-            logger.warning("Gemini extract_transaction returned None (AFC response) — treating as non-transaction")
-            return "null"
-        return result
+        return response.choices[0].message.content
 
     raw: str = ""
     try:
         raw  = await asyncio.to_thread(_call_with_chain, _sync_call)
-        logger.debug(f"Gemini raw response: {raw!r}")
+        logger.debug(f"Groq raw response: {raw!r}")
         data = _parse_json_response(raw)
 
-        # Gemini may return JSON null for non-transactions
         if data is None or data.get("amount") is None:
             return None
 
-        # Validate amount — must be a positive number
         try:
             amount = float(str(data.get("amount", 0)).replace(",", "").strip())
         except (ValueError, TypeError):
@@ -377,8 +331,7 @@ async def extract_transaction(text: str) -> dict | None:
         if txn_type not in ("expense", "income"):
             txn_type = "expense"
 
-        raw_category = str(data.get("category", "Other"))
-        category     = _validate_category(txn_type, raw_category)
+        category = _validate_category(txn_type, str(data.get("category", "Other")))
 
         return {
             "type":     txn_type,
@@ -388,11 +341,11 @@ async def extract_transaction(text: str) -> dict | None:
         }
 
     except json.JSONDecodeError as e:
-        logger.error(f"Gemini JSON parse error: {e} | raw: {raw!r}")
+        logger.error(f"Groq JSON parse error: {e} | raw: {raw!r}")
         return None
     except ValueError as e:
-        logger.error(f"Gemini configuration error: {e}")
+        logger.error(f"Groq configuration error: {e}")
         raise
     except Exception as e:
-        logger.error(f"Gemini API error: {e}")
+        logger.error(f"Groq API error: {e}")
         raise
