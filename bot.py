@@ -31,6 +31,7 @@ from analytics_handler import (
     build_yearly_report, build_transactions_text, build_transactions_csv,
     build_transactions_image,
 )
+from export_handler import build_export_conv
 
 load_dotenv()
 
@@ -94,6 +95,7 @@ async def register_commands(app: Application) -> None:
         BotCommand("transactions", "Full transaction history: month / YYYY-MM"),
         BotCommand("balance",      "View net balance"),
         BotCommand("goal",         "Manage savings goals"),
+        BotCommand("export",       "Export transactions as PDF"),
         BotCommand("logout",       "Log out from bot"),
         BotCommand("help",         "Show help & all available commands"),
     ]
@@ -570,7 +572,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/goal break <name> — Delete goal & refund balance\n\n"
         "🔐 *Account*\n"
         "/logout — Log out\n"
-        "/help — This message",
+        "/help — This message\n\n"
+        "📤 *Export*\n"
+        "/export — Export transactions as a PDF report",
         parse_mode="Markdown",
     )
 
@@ -1090,6 +1094,7 @@ conv = ConversationHandler(
 )
 
 ptb_app.add_handler(conv)
+ptb_app.add_handler(build_export_conv())
 ptb_app.add_handler(CallbackQueryHandler(_goal_button_callback, pattern="^goal_"))
 ptb_app.add_handler(CommandHandler("logout",       logout))
 ptb_app.add_handler(CommandHandler("recent",       recent))

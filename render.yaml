@@ -25,3 +25,5 @@ services:
         sync: false
       - key: AUTHORIZED_USER_IDS
         sync: false
+      - key: EXPORT_PASSWORD_HASH
+        sync: false
