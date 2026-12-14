@@ -149,14 +149,14 @@ def _get_model_chain() -> list[str]:
     if chain_env and "," in chain_env:
         return [m.strip() for m in chain_env.split(",") if m.strip()]
 
-    primary  = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    primary  = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
     fallback = chain_env
 
     chain = [primary]
     defaults = [
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
         "llama-3.1-8b-instant",
-        "llama3-8b-8192",
-        "gemma2-9b-it",
     ]
     if fallback and fallback not in chain:
         chain.append(fallback)
