@@ -1,1 +1,1 @@
-web: gunicorn bot:flask_app --bind 0.0.0.0:$PORT --workers 1 --worker-class sync --timeout 120
+web: python bot.py

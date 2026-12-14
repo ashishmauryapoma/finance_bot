@@ -1104,150 +1104,37 @@ ptb_app.add_handler(MessageHandler(filters.COMMAND, unknown))
 # ─────────────────────────────────────────────────────────────────────────────
 # Event loop — shared for webhook mode
 # ─────────────────────────────────────────────────────────────────────────────
-# Event loop — runs in a background thread so Flask sync workers can submit
-# coroutines to it via asyncio.run_coroutine_threadsafe().
+# Health-check Flask app — runs in a background thread on PORT so Render
+# keeps the service alive. The bot itself runs via PTB polling in the main thread.
 # ─────────────────────────────────────────────────────────────────────────────
 
 import threading as _threading
 
-_loop = asyncio.new_event_loop()
-
-# Initialize PTB synchronously before starting the loop thread
-_loop.run_until_complete(ptb_app.initialize())
-logger.info("PTB app initialised.")
-_loop.run_until_complete(register_commands(ptb_app))
-logger.info("Bot command menu registered.")
-
-# Start the loop running forever in a daemon thread
-_loop_thread = _threading.Thread(target=_loop.run_forever, daemon=True, name="asyncio-loop")
-_loop_thread.start()
-logger.info("Event loop thread started.")
-
-
-def _auto_register_webhook() -> None:
-    """Register the Telegram webhook automatically on every startup."""
-    import requests as _req
-    webhook_base = os.getenv("WEBHOOK_URL", "").rstrip("/")
-    if not webhook_base:
-        logger.warning("WEBHOOK_URL not set — skipping auto webhook registration.")
-        return
-    full_url = f"{webhook_base}/webhook"
-    try:
-        resp = _req.post(
-            f"https://api.telegram.org/bot{TOKEN}/setWebhook",
-            json={
-                "url": full_url,
-                "allowed_updates": ["message", "callback_query", "inline_query"],
-            },
-            timeout=15,
-        )
-        data = resp.json()
-        if data.get("ok"):
-            logger.info(f"✅ Webhook auto-registered: {full_url}")
-        else:
-            logger.error(f"Webhook registration failed: {data}")
-    except Exception as exc:
-        logger.error(f"Webhook auto-registration error: {exc}", exc_info=True)
-
-
-_auto_register_webhook()
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Flask app
-# ─────────────────────────────────────────────────────────────────────────────
-
 flask_app = Flask(__name__)
-
 
 @flask_app.get("/")
 def health():
-    return jsonify({"status": "ok", "service": "telegram-finance-bot", "version": "groq-threaded-v1"})
-
-
-@flask_app.get("/test_dashboard")
-def test_dashboard():
-    """Debug route — tests matplotlib dashboard generation end-to-end."""
-    import traceback
-    try:
-        from analytics_handler import build_monthly_report
-        from sheets_handler import get_all_transactions
-        from datetime import datetime as _dt
-        raw = get_all_transactions()
-        now = _dt.now()
-        report = build_monthly_report(raw, now.year, now.month)
-        has_img = report.get("dashboard") is not None
-        return jsonify({
-            "ok": True,
-            "text_length": len(report.get("text", "")),
-            "dashboard_generated": has_img,
-        })
-    except Exception:
-        return jsonify({"ok": False, "error": traceback.format_exc()}), 500
-
-
-@flask_app.post("/webhook")
-def webhook():
-    try:
-        payload = request.get_json(force=True)
-        update  = Update.de_json(payload, ptb_app.bot)
-        # Submit coroutine to the running loop from this sync Flask worker thread.
-        # We wait up to 60 s for the result so errors are logged, but Telegram
-        # already got its 200 OK before we block here — no, actually we return
-        # immediately below. We use a short wait only to catch startup errors.
-        future = asyncio.run_coroutine_threadsafe(
-            ptb_app.process_update(update), _loop
-        )
-        # Don't block — return 200 immediately so Telegram doesn't retry.
-        # Errors are logged via the done callback.
-        def _log_exc(f):
-            try:
-                f.result()
-            except Exception as exc:
-                logger.error(f"process_update raised: {exc}", exc_info=exc)
-        future.add_done_callback(_log_exc)
-    except Exception as e:
-        logger.error(f"Webhook error: {e}", exc_info=True)
-    return jsonify({"ok": True})
-
+    return jsonify({"status": "ok", "service": "telegram-finance-bot", "version": "groq-polling-v1"})
 
 @flask_app.get("/set_webhook")
 def set_webhook():
-    import requests as req
-    url = os.getenv("WEBHOOK_URL", "").rstrip("/")
-    if not url:
-        return jsonify({"error": "WEBHOOK_URL not set"}), 400
-    full = f"{url}/webhook"
-    resp = req.post(
-        f"https://api.telegram.org/bot{TOKEN}/setWebhook",
-        json={
-            "url": full,
-            "allowed_updates": ["message", "callback_query", "inline_query"],
-        },
-        timeout=30,
-    )
-    return jsonify(resp.json())
+    return jsonify({"info": "Bot is running in polling mode, no webhook needed."})
 
+def _run_flask() -> None:
+    port = int(os.getenv("PORT", 8080))
+    logger.info(f"Flask health server starting on port {port}")
+    flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-@flask_app.get("/delete_webhook")
-def delete_webhook():
-    import requests as req
-    resp = req.post(
-        f"https://api.telegram.org/bot{TOKEN}/deleteWebhook",
-        timeout=30,
-    )
-    return jsonify(resp.json())
+# Start Flask in a background daemon thread
+_flask_thread = _threading.Thread(target=_run_flask, daemon=True, name="flask-health")
+_flask_thread.start()
+logger.info("Flask health thread started.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Local dev — polling mode
+# Main — PTB polling (blocking, runs in main thread)
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    if os.getenv("WEBHOOK_URL"):
-        port = int(os.getenv("PORT", 8080))
-        logger.info(f"Webhook mode on port {port}")
-        flask_app.run(host="0.0.0.0", port=port)
-    else:
-        logger.info("Polling mode")
-        _loop.run_until_complete(ptb_app.shutdown())
-        ptb_app.run_polling(allowed_updates=Update.ALL_TYPES)
+    logger.info("Starting bot in polling mode...")
+    ptb_app.run_polling(allowed_updates=Update.ALL_TYPES)
