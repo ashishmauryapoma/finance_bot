@@ -567,12 +567,7 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
                                                  f"Over {ndays} day(s)",    INK),
         ("Income transactions",  str(len(inc)),  "Count",                   INK),
         ("Expense transactions", str(len(exp)),  "Count",                   INK),
-        ("Highest income",       amt_s(hi),      what_s(hi),                GREEN),
     ], 3))
-    story.append(_cards([
-        ("Highest expense", amt_s(he), what_s(he), RED),
-        ("Lowest expense",  amt_s(lo), what_s(lo), INK),
-    ], 2))
     story += [
         Spacer(1, 6),
         _P("Net cash flow covers only the recorded transactions. It is not your bank or cash balance.",
@@ -594,7 +589,6 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
         ("Total income",    inr(ti),   "",  GREEN),
         ("Transactions",    str(len(inc)), "", INK),
         ("Average income",  avg(inc),  "",  INK),
-        ("Highest income",  amt_s(hi), "",  GREEN),
     ], 4))
 
     if inc:
@@ -650,8 +644,6 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
         ("Total expenses",   inr(te),   "",  RED),
         ("Transactions",     str(len(exp)), "", INK),
         ("Average expense",  avg(exp),  "",  INK),
-        ("Highest expense",  amt_s(he), "",  RED),
-        ("Lowest expense",   amt_s(lo), "",  INK),
     ], 3))
 
     if exp:
@@ -787,7 +779,6 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
             ("ACCOUNT",          ACCOUNT_NAME),
             ("REPORTING PERIOD", period),
             ("TRANSACTIONS",     f"{len(rows)} valid"),
-            ("CURRENCY",         "Indian Rupee (INR)"),
             ("GENERATED",        made),
         ]:
             canvas.setFont(_font("Medium"), 8)
