@@ -27,3 +27,5 @@ services:
         sync: false
       - key: EXPORT_PASSWORD_HASH
         sync: false
+      - key: REPORT_ACCOUNT_NAME
+        value: Ashish Maurya
