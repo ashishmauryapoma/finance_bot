@@ -1161,7 +1161,7 @@ flask_app = Flask(__name__)
 
 @flask_app.get("/")
 def health():
-    return jsonify({"status": "ok", "service": "telegram-finance-bot"})
+    return jsonify({"status": "ok", "service": "telegram-finance-bot", "version": "groq-threaded-v1"})
 
 
 @flask_app.get("/test_dashboard")
