@@ -280,20 +280,20 @@ def generate_pdf(
     styles = getSampleStyleSheet()
     base_font = "Helvetica"
 
-    def _style(name, **kw):
-        return ParagraphStyle(name, fontName=base_font, **kw)
+    def _style(name, font=None, **kw):
+        return ParagraphStyle(name, fontName=font or base_font, **kw)
 
     s_title   = _style("Title",   fontSize=22, textColor=COL_DARK,   leading=28, spaceAfter=4)
     s_sub     = _style("Sub",     fontSize=13, textColor=COL_BLUE,   leading=18, spaceAfter=2)
     s_body    = _style("Body",    fontSize=10, textColor=colors.black, leading=14)
     s_small   = _style("Small",   fontSize=8,  textColor=COL_GRAY,   leading=11)
-    s_section = _style("Section", fontSize=13, textColor=COL_DARK,   leading=18,
-                        spaceBefore=12, spaceAfter=6, fontName="Helvetica-Bold")
+    s_section = _style("Section", font="Helvetica-Bold", fontSize=13, textColor=COL_DARK,
+                        leading=18, spaceBefore=12, spaceAfter=6)
     s_cell    = _style("Cell",    fontSize=9,  textColor=colors.black, leading=12)
     s_cell_r  = _style("CellR",   fontSize=9,  textColor=colors.black, leading=12,
-                        alignment=2)   # right-aligned
-    s_hdr     = _style("Hdr",     fontSize=9,  textColor=COL_DARK,   leading=12,
-                        fontName="Helvetica-Bold", alignment=1)
+                        alignment=2)
+    s_hdr     = _style("Hdr",     font="Helvetica-Bold", fontSize=9, textColor=COL_DARK,
+                        leading=12, alignment=1)
 
     # ── Aggregates ────────────────────────────────────────────────────────────
     total_income  = 0.0
@@ -379,10 +379,10 @@ def generate_pdf(
     # Summary cards (2×2 grid)
     def _card(label, value, color):
         inner = Table(
-            [[Paragraph(label, _style("cl", fontSize=9, textColor=colors.white,
-                                       fontName="Helvetica-Bold", leading=12)),
-              Paragraph(value, _style("cv", fontSize=14, textColor=colors.white,
-                                       fontName="Helvetica-Bold", leading=18, alignment=2))]],
+            [[Paragraph(label, _style("cl", font="Helvetica-Bold", fontSize=9,
+                                       textColor=colors.white, leading=12)),
+              Paragraph(value, _style("cv", font="Helvetica-Bold", fontSize=14,
+                                       textColor=colors.white, leading=18, alignment=2))]],
             colWidths=[(W / 2 - 0.5 * cm) * 0.5, (W / 2 - 0.5 * cm) * 0.5],
         )
         inner.setStyle(TableStyle([
@@ -442,11 +442,11 @@ def generate_pdf(
                 Paragraph(f"{pct:.1f}%",  s_cell_r),
             ])
         cat_rows.append([
-            Paragraph("Total", _style("tot", fontSize=9, fontName="Helvetica-Bold", leading=12)),
+            Paragraph("Total", _style("tot", font="Helvetica-Bold", fontSize=9, leading=12)),
             Paragraph(f"₹{total_expense:,.2f}",
-                      _style("totR", fontSize=9, fontName="Helvetica-Bold", leading=12, alignment=2)),
+                      _style("totR", font="Helvetica-Bold", fontSize=9, leading=12, alignment=2)),
             Paragraph("100%",
-                      _style("totP", fontSize=9, fontName="Helvetica-Bold", leading=12, alignment=2)),
+                      _style("totP", font="Helvetica-Bold", fontSize=9, leading=12, alignment=2)),
         ])
         cat_tbl = Table(cat_rows, colWidths=[W * 0.5, W * 0.27, W * 0.23])
         cat_tbl.setStyle(TableStyle([
@@ -962,5 +962,4 @@ def build_export_conv() -> ConversationHandler:
             CommandHandler("export", export_start),  # restart
         ],
         per_message=False,
-        conversation_timeout=600,   # 10-minute inactivity timeout
     )
