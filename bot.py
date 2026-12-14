@@ -1137,4 +1137,5 @@ logger.info("Flask health thread started.")
 
 if __name__ == "__main__":
     logger.info("Starting bot in polling mode...")
+    asyncio.set_event_loop(asyncio.new_event_loop())
     ptb_app.run_polling(allowed_updates=Update.ALL_TYPES)
