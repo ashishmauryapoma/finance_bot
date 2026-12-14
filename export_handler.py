@@ -44,6 +44,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     BaseDocTemplate, PageTemplate, Frame, Paragraph, Spacer,
     Table, Image, PageBreak, NextPageTemplate, CondPageBreak, KeepTogether,
+    HRFlowable,
 )
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -552,6 +553,51 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
     story = [Spacer(1, 1), NextPageTemplate("body"), PageBreak()]
 
     # ══════════════════════════════════════════════════════════════════════════
+    # INDEX PAGE
+    # ══════════════════════════════════════════════════════════════════════════
+    story.append(Paragraph("Table of Contents", _sty("toc_title", 18, "Bold", NAVY, lead=24)))
+    story.append(Spacer(1, 6))
+
+    toc_items = [
+        ("1", "Executive Financial Summary",  "Overview of income, expenses and net cash flow"),
+        ("2", "Income Analysis",              "Sources, categories, daily trend and monthly breakdown"),
+        ("3", "Expense Analysis",             "Distribution, category chart, daily and monthly trends"),
+        ("4", "Category-wise Analysis",       "Income vs expenses ranked by category"),
+        ("5", "Complete Transaction History", "Every transaction in original sheet order"),
+    ]
+
+    for num, section, desc in toc_items:
+        # Number + title row
+        row_data = [[
+            Paragraph(num,     _sty(f"tni{num}", 11, "Bold",    NAVY)),
+            Paragraph(section, _sty(f"tns{num}", 11, "Medium",  INK)),
+        ]]
+        row_tbl = Table(row_data, colWidths=[0.06 * CW_PDF, 0.94 * CW_PDF])
+        row_tbl.setStyle([
+            ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING",    (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING",  (0, 0), (-1, -1), 0),
+        ])
+        story.append(row_tbl)
+        story.append(Paragraph(
+            desc,
+            _sty(f"tnd{num}", 9, "Regular", MUTED, lead=13),
+        ))
+        # Divider
+        story.append(HRFlowable(
+            width=CW_PDF, thickness=0.5,
+            color=HexColor(LINE), spaceAfter=2,
+        ))
+
+    story.append(Spacer(1, 16))
+    story.append(Paragraph(
+        f"Report covers {len(rows)} valid transaction(s)  ·  {period}",
+        _sty("toc_note", 8.5, "Regular", MUTED),
+    ))
+
+    # ══════════════════════════════════════════════════════════════════════════
     # 1. Executive Financial Summary
     # ══════════════════════════════════════════════════════════════════════════
     story += _section_title("Executive Financial Summary")
@@ -686,13 +732,6 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
                 ]
             ))
 
-        story += _sub("Expenses by month")
-        story.append(_make_table(
-            ["Month", "Count", "Expenses"],
-            [[l, len(mE.get(m, [])), inr(_total(mE.get(m, [])))]
-             for l, m in zip(mlab, months)],
-            [.5, .2, .3], (1, 2),
-        ))
     else:
         story.append(_P("No expense records in the selected range.", BODY_S))
 
@@ -736,12 +775,11 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
             r["Category"],
             _P(sign + inr(r["amt"]), CELLR_S, color),
             (r["Note"] or "—")[:80],
-            r["User"] or "—",
         ])
     story.append(_make_table(
-        ["Date", "Time", "Type", "Category", "Amount", "Note", "User"],
+        ["Date", "Time", "Type", "Category", "Amount", "Note"],
         hist_rows,
-        [.128, .132, .10, .13, .11, .24, .16],
+        [.138, .138, .10, .14, .12, .364],
         (4,),
     ))
     story += [
