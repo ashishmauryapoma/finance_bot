@@ -416,94 +416,114 @@ def generate_pdf(
     story.append(card_tbl)
 
     # ══════════════════════════════════════════════════════════════════════════
-    # PAGE 2 — Expense Analysis
+    # PAGE 2 — Combined Analysis (Expense + Monthly on one page)
     # ══════════════════════════════════════════════════════════════════════════
 
     story.append(PageBreak())
-    story.append(Paragraph("Expense Analysis", s_section))
-    story.append(HRFlowable(width=W, thickness=1, color=COL_BORDER, spaceAfter=8))
+    story.append(Paragraph("Financial Analysis", s_section))
+    story.append(HRFlowable(width=W, thickness=1, color=COL_BORDER, spaceAfter=6))
 
+    # ── Expense Analysis (left: compact table, right: pie chart) ──────────────
     if by_category:
         sorted_cats = sorted(by_category.items(), key=lambda x: x[1], reverse=True)
         top_cat, top_amt = sorted_cats[0]
 
-        # Category table
+        pie_colors = [
+            colors.HexColor(h) for h in [
+                "#1565C0","#C62828","#2E7D32","#F57F17","#6A1B9A",
+                "#00695C","#4E342E","#37474F","#AD1457","#0277BD",
+            ]
+        ]
+
+        # Compact category table (top 7 rows max to save space)
         cat_hdr = [
             Paragraph("Category", s_hdr),
-            Paragraph("Amount (₹)", s_hdr),
-            Paragraph("Share (%)", s_hdr),
+            Paragraph("₹ Amount", s_hdr),
+            Paragraph("%", s_hdr),
         ]
         cat_rows = [cat_hdr]
-        for cat, amt in sorted_cats:
+        for cat, amt in sorted_cats[:7]:
             pct = (amt / total_expense * 100) if total_expense else 0
             cat_rows.append([
-                Paragraph(cat, s_cell),
-                Paragraph(f"₹{amt:,.2f}", s_cell_r),
-                Paragraph(f"{pct:.1f}%",  s_cell_r),
+                Paragraph(cat[:18], s_cell),
+                Paragraph(f"₹{amt:,.0f}", s_cell_r),
+                Paragraph(f"{pct:.0f}%", s_cell_r),
             ])
         cat_rows.append([
-            Paragraph("Total", _style("tot", font="Helvetica-Bold", fontSize=9, leading=12)),
-            Paragraph(f"₹{total_expense:,.2f}",
-                      _style("totR", font="Helvetica-Bold", fontSize=9, leading=12, alignment=2)),
+            Paragraph("Total", _style("tot2", font="Helvetica-Bold", fontSize=8, leading=11)),
+            Paragraph(f"₹{total_expense:,.0f}",
+                      _style("totR2", font="Helvetica-Bold", fontSize=8, leading=11, alignment=2)),
             Paragraph("100%",
-                      _style("totP", font="Helvetica-Bold", fontSize=9, leading=12, alignment=2)),
+                      _style("totP2", font="Helvetica-Bold", fontSize=8, leading=11, alignment=2)),
         ])
-        cat_tbl = Table(cat_rows, colWidths=[W * 0.5, W * 0.27, W * 0.23])
+        col_left = W * 0.42
+        cat_tbl = Table(cat_rows, colWidths=[col_left * 0.52, col_left * 0.28, col_left * 0.20])
         cat_tbl.setStyle(TableStyle([
             ("BACKGROUND",    (0, 0), (-1, 0),  COL_LIGHT),
             ("BACKGROUND",    (0, -1),(-1, -1), COL_LIGHT),
             ("ROWBACKGROUNDS",(0, 1), (-1, -2), [COL_ROW1, COL_ROW2]),
-            ("GRID",          (0, 0), (-1, -1), 0.5, COL_BORDER),
+            ("GRID",          (0, 0), (-1, -1), 0.4, COL_BORDER),
             ("ALIGN",         (1, 0), (-1, -1), "RIGHT"),
-            ("TOPPADDING",    (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING",   (0, 0), (-1, -1), 8),
-            ("RIGHTPADDING",  (0, 0), (-1, -1), 8),
+            ("TOPPADDING",    (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING",  (0, 0), (-1, -1), 5),
+            ("FONTSIZE",      (0, 0), (-1, -1), 8),
         ]))
-        story.append(cat_tbl)
-        story.append(Spacer(1, 0.4 * cm))
+
+        # Pie chart (compact)
+        pie_col_w = W - col_left - 0.4 * cm
+        pie_h     = 5.5 * cm
+        d_pie = Drawing(pie_col_w, pie_h)
+        pie = Pie()
+        pie.x      = 0.3 * cm
+        pie.y      = 0.3 * cm
+        pie.width  = 4.2 * cm
+        pie.height = 4.2 * cm
+        pie.data   = [amt for _, amt in sorted_cats[:8]]
+        pie.labels = [
+            f"{cat[:10]} {(amt/total_expense*100):.0f}%"
+            for cat, amt in sorted_cats[:8]
+        ]
+        pie.simpleLabels  = False
+        pie.sideLabels    = True
+        pie.sideLabelsOffset = 0.04
+        for i, c in enumerate(pie_colors[:len(pie.data)]):
+            pie.slices[i].fillColor    = c
+            pie.slices[i].labelRadius  = 1.25
+            pie.slices[i].fontSize     = 6
+        d_pie.add(pie)
+
+        # Side-by-side: table | pie
+        analysis_top = Table(
+            [[cat_tbl, d_pie]],
+            colWidths=[col_left, pie_col_w + 0.4 * cm],
+        )
+        analysis_top.setStyle(TableStyle([
+            ("VALIGN",       (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING",  (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING",   (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING",(0, 0), (-1, -1), 0),
+        ]))
+
+        story.append(Paragraph("Expense Breakdown", _style("ea", font="Helvetica-Bold",
+                                fontSize=10, textColor=COL_DARK, leading=14, spaceAfter=4)))
+        story.append(analysis_top)
         story.append(Paragraph(
-            f"🏆 Highest spending category: <b>{top_cat}</b> — ₹{top_amt:,.2f}", s_body))
-
-        # Pie chart
-        if len(sorted_cats) >= 2:
-            story.append(Spacer(1, 0.4 * cm))
-            story.append(Paragraph("Expense Distribution", s_section))
-            pie_colors = [
-                colors.HexColor(h) for h in [
-                    "#1565C0","#C62828","#2E7D32","#F57F17","#6A1B9A",
-                    "#00695C","#4E342E","#37474F","#AD1457","#0277BD",
-                ]
-            ]
-            pie_w = min(W, 12 * cm)
-            d = Drawing(pie_w, 7 * cm)
-            pie = Pie()
-            pie.x, pie.y = 1.5 * cm, 0.5 * cm
-            pie.width = pie.height = 5.5 * cm
-            pie.data  = [amt for _, amt in sorted_cats[:10]]
-            pie.labels = [
-                f"{cat[:14]}{'…' if len(cat) > 14 else ''} {(amt/total_expense*100):.0f}%"
-                for cat, amt in sorted_cats[:10]
-            ]
-            pie.simpleLabels = False
-            pie.sideLabels   = True
-            for i, c in enumerate(pie_colors[:len(pie.data)]):
-                pie.slices[i].fillColor = c
-            d.add(pie)
-            story.append(d)
+            f"Top category: {top_cat} — ₹{top_amt:,.0f}",
+            _style("tc", fontSize=8, textColor=COL_GRAY, leading=11, spaceAfter=6)))
     else:
-        story.append(Paragraph("No expense data available for this selection.", s_body))
+        story.append(Paragraph("No expense data for this selection.", s_small))
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # PAGE 3 — Monthly Analysis
-    # ══════════════════════════════════════════════════════════════════════════
+    story.append(Spacer(1, 0.3 * cm))
+    story.append(HRFlowable(width=W, thickness=0.5, color=COL_BORDER, spaceAfter=6))
 
-    story.append(PageBreak())
-    story.append(Paragraph("Monthly Financial Analysis", s_section))
-    story.append(HRFlowable(width=W, thickness=1, color=COL_BORDER, spaceAfter=8))
+    # ── Monthly Analysis (compact table + bar chart side by side) ─────────────
+    story.append(Paragraph("Monthly Breakdown", _style("ma", font="Helvetica-Bold",
+                            fontSize=10, textColor=COL_DARK, leading=14, spaceAfter=4)))
 
     if by_month:
-        # Sort months chronologically
         def _month_key(m):
             try:
                 return datetime.strptime(m, "%b %Y")
@@ -512,66 +532,84 @@ def generate_pdf(
 
         sorted_months = sorted(by_month.keys(), key=_month_key)
 
-        # Monthly table
+        # Compact monthly table (last 8 months max)
+        display_months = sorted_months[-8:]
         m_hdr = [
-            Paragraph("Month",     s_hdr),
-            Paragraph("Income ₹",  s_hdr),
-            Paragraph("Expense ₹", s_hdr),
-            Paragraph("Net ₹",     s_hdr),
+            Paragraph("Month",  s_hdr),
+            Paragraph("Inc ₹",  s_hdr),
+            Paragraph("Exp ₹",  s_hdr),
+            Paragraph("Net ₹",  s_hdr),
         ]
         m_rows = [m_hdr]
-        for mkey in sorted_months:
+        for mkey in display_months:
             inc = by_month[mkey]["income"]
             exp = by_month[mkey]["expense"]
             net = inc - exp
-            net_color = COL_GREEN if net >= 0 else COL_RED
+            net_col = COL_GREEN if net >= 0 else COL_RED
             m_rows.append([
                 Paragraph(mkey, s_cell),
                 Paragraph(f"₹{inc:,.0f}", s_cell_r),
                 Paragraph(f"₹{exp:,.0f}", s_cell_r),
                 Paragraph(f"₹{net:,.0f}",
-                          _style(f"net{mkey}", fontSize=9, leading=12, alignment=2,
-                                 textColor=net_color)),
+                          _style(f"mn{mkey}", fontSize=8, leading=11,
+                                 alignment=2, textColor=net_col)),
             ])
-        m_tbl = Table(m_rows, colWidths=[W * 0.28, W * 0.24, W * 0.24, W * 0.24])
+        m_col_w = W * 0.44
+        m_tbl = Table(m_rows, colWidths=[m_col_w*0.32, m_col_w*0.24,
+                                          m_col_w*0.24, m_col_w*0.20])
         m_tbl.setStyle(TableStyle([
             ("BACKGROUND",    (0, 0), (-1, 0),  COL_LIGHT),
             ("ROWBACKGROUNDS",(0, 1), (-1, -1), [COL_ROW1, COL_ROW2]),
-            ("GRID",          (0, 0), (-1, -1), 0.5, COL_BORDER),
+            ("GRID",          (0, 0), (-1, -1), 0.4, COL_BORDER),
             ("ALIGN",         (1, 0), (-1, -1), "RIGHT"),
-            ("TOPPADDING",    (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING",   (0, 0), (-1, -1), 8),
-            ("RIGHTPADDING",  (0, 0), (-1, -1), 8),
+            ("TOPPADDING",    (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING",  (0, 0), (-1, -1), 5),
+            ("FONTSIZE",      (0, 0), (-1, -1), 8),
         ]))
-        story.append(m_tbl)
 
-        # Bar chart (income vs expense per month, up to 12 months)
-        if len(sorted_months) >= 2:
-            story.append(Spacer(1, 0.6 * cm))
-            story.append(Paragraph("Income vs Expenses — Monthly Comparison", s_section))
-            chart_months = sorted_months[-12:]
-            inc_vals = [by_month[m]["income"]  for m in chart_months]
-            exp_vals = [by_month[m]["expense"] for m in chart_months]
+        # Bar chart (compact, right side)
+        bar_col_w = W - m_col_w - 0.4 * cm
+        bar_h     = 4.5 * cm
+        chart_months = sorted_months[-8:]
+        inc_vals = [by_month[m]["income"]  for m in chart_months]
+        exp_vals = [by_month[m]["expense"] for m in chart_months]
 
-            chart_h = 7 * cm
-            chart_w = W
-            d2 = Drawing(chart_w, chart_h + 1.5 * cm)
-            bc  = VerticalBarChart()
-            bc.x, bc.y = 1.5 * cm, 1.5 * cm
-            bc.width  = chart_w - 3 * cm
-            bc.height = chart_h - 0.5 * cm
-            bc.data   = [inc_vals, exp_vals]
-            bc.categoryAxis.categoryNames = [m.split()[0] for m in chart_months]
-            bc.categoryAxis.labels.angle  = 30 if len(chart_months) > 6 else 0
-            bc.categoryAxis.labels.fontSize = 7
-            bc.bars[0].fillColor = COL_GREEN
-            bc.bars[1].fillColor = COL_RED
-            bc.groupSpacing = 5
-            d2.add(bc)
-            story.append(d2)
+        d_bar = Drawing(bar_col_w, bar_h + 0.8 * cm)
+        bc    = VerticalBarChart()
+        bc.x, bc.y = 0.5 * cm, 0.8 * cm
+        bc.width   = bar_col_w - 0.8 * cm
+        bc.height  = bar_h - 0.5 * cm
+        bc.data    = [inc_vals, exp_vals]
+        bc.categoryAxis.categoryNames  = [m.split()[0] for m in chart_months]
+        bc.categoryAxis.labels.angle   = 30 if len(chart_months) > 4 else 0
+        bc.categoryAxis.labels.fontSize = 6
+        bc.valueAxis.labels.fontSize    = 6
+        bc.bars[0].fillColor = COL_GREEN
+        bc.bars[1].fillColor = COL_RED
+        bc.groupSpacing = 3
+        bc.barSpacing   = 1
+        d_bar.add(bc)
+
+        monthly_row = Table(
+            [[m_tbl, d_bar]],
+            colWidths=[m_col_w, bar_col_w + 0.4 * cm],
+        )
+        monthly_row.setStyle(TableStyle([
+            ("VALIGN",       (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING",  (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING",   (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING",(0, 0), (-1, -1), 0),
+        ]))
+        story.append(monthly_row)
+        if len(sorted_months) == 1:
+            story.append(Paragraph(
+                "Only one month of data in the selected range.",
+                _style("om", fontSize=8, textColor=COL_GRAY, leading=11)))
     else:
-        story.append(Paragraph("No monthly data available for this selection.", s_body))
+        story.append(Paragraph("No monthly data for this selection.", s_small))
 
     # ══════════════════════════════════════════════════════════════════════════
     # REMAINING PAGES — Transaction History
