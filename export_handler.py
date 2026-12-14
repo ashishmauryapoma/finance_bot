@@ -897,12 +897,12 @@ async def enter_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # Send PDF
         caption = (
-            f"✅ *Your financial report is ready!*\n\n"
-            f"📄 *Report:* {fname}\n"
-            f"📊 *Transactions:* {len(filtered)}\n"
-            f"💰 *Total Income:* ₹{total_inc:,.2f}\n"
-            f"💸 *Total Expenses:* ₹{total_exp:,.2f}\n"
-            f"💳 *Net Balance:* ₹{total_inc - total_exp:,.2f}"
+            f"✅ Your financial report is ready!\n\n"
+            f"📄 Report: {fname}\n"
+            f"📊 Transactions: {len(filtered)}\n"
+            f"💰 Total Income: ₹{total_inc:,.2f}\n"
+            f"💸 Total Expenses: ₹{total_exp:,.2f}\n"
+            f"💳 Net Balance: ₹{total_inc - total_exp:,.2f}"
         )
 
         await processing_msg.delete()
@@ -910,7 +910,6 @@ async def enter_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
             document=io.BytesIO(pdf_bytes),
             filename=fname,
             caption=caption,
-            parse_mode="Markdown",
         )
 
     except Exception as exc:
