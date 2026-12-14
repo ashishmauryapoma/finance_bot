@@ -1104,23 +1104,28 @@ ptb_app.add_handler(MessageHandler(filters.COMMAND, unknown))
 # ─────────────────────────────────────────────────────────────────────────────
 # Event loop — shared for webhook mode
 # ─────────────────────────────────────────────────────────────────────────────
+# Event loop — runs in a background thread so Flask sync workers can submit
+# coroutines to it via asyncio.run_coroutine_threadsafe().
+# ─────────────────────────────────────────────────────────────────────────────
+
+import threading as _threading
 
 _loop = asyncio.new_event_loop()
-asyncio.set_event_loop(_loop)
+
+# Initialize PTB synchronously before starting the loop thread
 _loop.run_until_complete(ptb_app.initialize())
 logger.info("PTB app initialised.")
-
-# Register bot commands with Telegram
 _loop.run_until_complete(register_commands(ptb_app))
 logger.info("Bot command menu registered.")
 
+# Start the loop running forever in a daemon thread
+_loop_thread = _threading.Thread(target=_loop.run_forever, daemon=True, name="asyncio-loop")
+_loop_thread.start()
+logger.info("Event loop thread started.")
+
 
 def _auto_register_webhook() -> None:
-    """
-    Automatically register the Telegram webhook on every startup.
-    Requires WEBHOOK_URL env var to be set.
-    Runs synchronously at import time so it completes before gunicorn starts serving.
-    """
+    """Register the Telegram webhook automatically on every startup."""
     import requests as _req
     webhook_base = os.getenv("WEBHOOK_URL", "").rstrip("/")
     if not webhook_base:
@@ -1154,9 +1159,6 @@ _auto_register_webhook()
 flask_app = Flask(__name__)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Self-ping — keeps the Render free instance alive
-
 @flask_app.get("/")
 def health():
     return jsonify({"status": "ok", "service": "telegram-finance-bot"})
@@ -1188,7 +1190,21 @@ def webhook():
     try:
         payload = request.get_json(force=True)
         update  = Update.de_json(payload, ptb_app.bot)
-        _loop.run_until_complete(ptb_app.process_update(update))
+        # Submit coroutine to the running loop from this sync Flask worker thread.
+        # We wait up to 60 s for the result so errors are logged, but Telegram
+        # already got its 200 OK before we block here — no, actually we return
+        # immediately below. We use a short wait only to catch startup errors.
+        future = asyncio.run_coroutine_threadsafe(
+            ptb_app.process_update(update), _loop
+        )
+        # Don't block — return 200 immediately so Telegram doesn't retry.
+        # Errors are logged via the done callback.
+        def _log_exc(f):
+            try:
+                f.result()
+            except Exception as exc:
+                logger.error(f"process_update raised: {exc}", exc_info=exc)
+        future.add_done_callback(_log_exc)
     except Exception as e:
         logger.error(f"Webhook error: {e}", exc_info=True)
     return jsonify({"ok": True})
