@@ -894,6 +894,26 @@ def health():
 def set_webhook():
     return jsonify({"info": "Bot is running in polling mode, no webhook needed."})
 
+
+@flask_app.get("/refresh_commands")
+def refresh_commands():
+    import requests as _req
+    cmds = [
+        {"command": "start",   "description": "Start bot & login"},
+        {"command": "recent",  "description": "Show last 10 transactions"},
+        {"command": "balance", "description": "View net balance"},
+        {"command": "goal",    "description": "Manage savings goals"},
+        {"command": "export",  "description": "Export transactions as PDF"},
+        {"command": "logout",  "description": "Log out from bot"},
+        {"command": "help",    "description": "Show help & all available commands"},
+    ]
+    resp = _req.post(
+        f"https://api.telegram.org/bot{TOKEN}/setMyCommands",
+        json={"commands": cmds},
+        timeout=15,
+    )
+    return jsonify(resp.json())
+
 def _run_flask() -> None:
     port = int(os.getenv("PORT", 8080))
     logger.info(f"Flask health server starting on port {port}")
