@@ -20,4 +20,6 @@ services:
       - key: GOOGLE_CREDENTIALS_PATH
         value: credentials.json
       - key: WEBHOOK_URL
-        sync: false             
+        sync: false
+      - key: PDF_PASSWORD
+        sync: false
