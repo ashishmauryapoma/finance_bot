@@ -1,31 +1,35 @@
 """
-pdf_report.py — builds and optionally encrypts the dual-balance financial
-report PDF.
+pdf_report.py — builds and encrypts the dual-balance financial report PDF.
 
 Workflow
 --------
-1. reportlab writes the full PDF content to a temporary file.
+1. reportlab writes the full PDF content to a temp file (plaintext).
 2. load_pdf_config() reads password settings from:
-      a. PDF_PASSWORD environment variable  (highest priority — for Render)
-      b. config/pdf_config.json             (local / fallback)
-3. If password protection is enabled, pypdf re-writes the file with
-   AES-256 encryption in-place.  On any encryption error the temp file
-   is deleted and an exception is raised — an unprotected PDF is NEVER
-   silently delivered.
+      a. PDF_PASSWORD environment variable  (highest priority — Render)
+      b. config/pdf_config.json             (local fallback)
+3. If protection is enabled, pypdf clones the plaintext PDF into a new
+   PdfWriter, calls writer.encrypt(password, algorithm="AES-256"), and
+   writes the encrypted output to the final target path.
+4. The encrypted file is opened again with PdfReader to verify:
+      • reader.is_encrypted is True
+      • the password successfully decrypts it
+      • the page count matches the original
+   If any check fails, every temp/output file is deleted and an exception
+   is raised — an unencrypted PDF is NEVER silently delivered.
+5. The plaintext temp file is deleted unconditionally.
 
-Sections in the generated PDF
-------------------------------
-  1. Financial Overview  — opening / income / expenses / closing for Cash
-     and Online, plus Total Available Balance
-  2. Cash Transaction History
-  3. Online Transaction History
-  4. Complete Transaction History  (all transactions, Payment Method column)
+AES-256 dependency
+------------------
+pypdf requires either the `cryptography` package (preferred) or
+`pycryptodome` to perform AES encryption.  This is declared in
+requirements.txt as `pypdf[crypto]`, which pulls in `cryptography`
+automatically.  Without it, `writer.encrypt()` will raise an ImportError
+at runtime.
 """
 
 import json
 import logging
 import os
-import shutil
 import tempfile
 from datetime import datetime, timezone, timedelta
 
@@ -55,7 +59,7 @@ _TABLE_COLS = ["Date", "Type", "Category", "Payment Method", "Amount"]
 # ─────────────────────────────────────────────────────────────────────────────
 
 class PdfConfigError(RuntimeError):
-    """Raised when the PDF config is missing or the password is not set."""
+    """Raised when password protection is enabled but the password is invalid."""
 
 
 def _config_path() -> str:
@@ -75,10 +79,10 @@ def load_pdf_config() -> dict:
       2. config/pdf_config.json
       3. Default: protection disabled
 
-    The returned dict always contains:
-      - "password_protection": bool
-      - "password":            str | None   (None when protection disabled)
-      - "encryption_level":    str
+    Returned dict always contains:
+      "password_protection": bool
+      "password":            str | None
+      "encryption_level":    str
     """
     cfg = {
         "password_protection": False,
@@ -122,8 +126,7 @@ def load_pdf_config() -> dict:
         if not raw_password or raw_password == "CHANGE_THIS_PASSWORD":
             raise PdfConfigError(
                 "PDF password protection is enabled but the password in "
-                "config/pdf_config.json is still the default placeholder "
-                "'CHANGE_THIS_PASSWORD'. "
+                "config/pdf_config.json is still the default placeholder. "
                 "Set a real password before generating PDFs."
             )
         cfg["password"] = raw_password
@@ -138,48 +141,110 @@ def load_pdf_config() -> dict:
 
 def _encrypt_pdf(src: str, dest: str, password: str) -> None:
     """
-    Read the PDF at `src`, apply AES-256 owner+user password encryption,
-    and write the result to `dest`.
+    Read the PDF at `src`, encrypt it with AES-256, write to `dest`,
+    then verify the output is genuinely encrypted before returning.
 
-    Raises RuntimeError if encryption fails for any reason.
-    The password is never written to any log.
+    Uses the pypdf 4.x API:
+        writer.encrypt(user_password, algorithm="AES-256")
+
+    The `use_128bit` kwarg from the old PyPDF2 API is intentionally NOT
+    used here — in pypdf 4.x it is silently ignored, causing the writer to
+    fall back to RC4 (the insecure default) instead of AES-256.
+
+    Requires the `cryptography` package (installed via pypdf[crypto]).
+
+    Raises
+    ------
+    RuntimeError  — encryption failed or verification did not confirm
+                    is_encrypted=True.  The password is never included in
+                    the error message.
     """
     try:
         from pypdf import PdfReader, PdfWriter
-        from pypdf.generic import NameObject
     except ImportError as exc:
         raise RuntimeError(
-            "pypdf is not installed. Add 'pypdf' to requirements.txt."
+            "pypdf is not installed. Add 'pypdf[crypto]' to requirements.txt."
         ) from exc
 
+    # ── Step 1: open the plaintext source ───────────────────────────────────
     try:
         reader = PdfReader(src)
-        writer = PdfWriter()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not open source PDF for encryption: {type(exc).__name__}"
+        ) from exc
 
-        for page in reader.pages:
-            writer.add_page(page)
+    original_page_count = len(reader.pages)
 
-        # Copy document metadata
-        if reader.metadata:
-            writer.add_metadata(reader.metadata)
+    # ── Step 2: clone into a fresh writer ───────────────────────────────────
+    # clone_from copies all pages and document structure in one call.
+    try:
+        writer = PdfWriter(clone_from=reader)
+    except Exception as exc:
+        raise RuntimeError(
+            f"PdfWriter clone failed: {type(exc).__name__}"
+        ) from exc
 
-        # AES-256 encryption: same password for owner and user
-        writer.encrypt(
-            user_password=password,
-            owner_password=password,
-            use_128bit=False,     # False → 256-bit (AES-256)
-        )
+    # ── Step 3: apply AES-256 encryption ────────────────────────────────────
+    # algorithm="AES-256" is the pypdf 4.x parameter — this is what actually
+    # selects AES-256.  Passing use_128bit=False (old PyPDF2 API) is ignored
+    # by pypdf 4.x and results in RC4 encryption instead.
+    try:
+        writer.encrypt(user_password=password, algorithm="AES-256")
+    except Exception as exc:
+        raise RuntimeError(
+            f"writer.encrypt() failed: {type(exc).__name__}. "
+            "Ensure pypdf[crypto] (the 'cryptography' package) is installed."
+        ) from exc
 
+    # ── Step 4: write encrypted output ──────────────────────────────────────
+    try:
         with open(dest, "wb") as fh:
             writer.write(fh)
-
-        logger.info("PDF encrypted with AES-256 and written to %s", dest)
-
     except Exception as exc:
-        # Re-raise without exposing the password in the message
         raise RuntimeError(
-            f"AES-256 PDF encryption failed: {type(exc).__name__}"
+            f"Could not write encrypted PDF: {type(exc).__name__}"
         ) from exc
+
+    # ── Step 5: verify the output is genuinely encrypted ────────────────────
+    # Do not trust that encrypt() succeeded — open the output file and
+    # confirm is_encrypted, password acceptance, and page integrity.
+    try:
+        verify_reader = PdfReader(dest)
+
+        if not verify_reader.is_encrypted:
+            raise RuntimeError(
+                "Verification failed: output PDF is NOT encrypted. "
+                "Check that pypdf[crypto] is installed."
+            )
+
+        # decrypt() returns a DecryptionError / 0 on wrong password,
+        # positive int on success.
+        result = verify_reader.decrypt(password)
+        if not result:
+            raise RuntimeError(
+                "Verification failed: encrypted PDF did not accept the password."
+            )
+
+        verified_pages = len(verify_reader.pages)
+        if verified_pages != original_page_count:
+            raise RuntimeError(
+                f"Verification failed: page count mismatch "
+                f"(original={original_page_count}, encrypted={verified_pages})."
+            )
+
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(
+            f"Post-encryption verification error: {type(exc).__name__}"
+        ) from exc
+
+    logger.info(
+        "PDF encrypted with AES-256 and verified (%d pages) → %s",
+        original_page_count,
+        dest,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -326,53 +391,50 @@ def build_balance_pdf(filepath: str, balance: dict, records: list[dict]) -> str:
     Build the dual-balance financial report PDF at `filepath`.
 
     If password protection is enabled (via PDF_PASSWORD env var or
-    config/pdf_config.json), the file is encrypted with AES-256.
-    If encryption is enabled but fails for any reason, the unencrypted
-    file is deleted and a RuntimeError is raised — an unprotected PDF is
-    never silently sent.
+    config/pdf_config.json), the file is AES-256 encrypted and verified
+    before this function returns.  If encryption or verification fails,
+    all temp files and the target file are deleted, and an exception is
+    raised — an unencrypted PDF is never silently delivered.
 
     Parameters
     ----------
-    filepath : str
-        Destination path for the final PDF.
-    balance  : dict
-        Dict returned by sheets_handler.get_balance().
-    records  : list[dict]
-        Transaction dicts (keys: Date, Type, Category, Payment Method,
-        Amount), chronological order.
+    filepath : str  — destination path for the final (possibly encrypted) PDF.
+    balance  : dict — from sheets_handler.get_balance().
+    records  : list[dict] — transaction dicts, chronological order.
 
     Returns
     -------
-    str
-        The filepath written (same as the `filepath` argument).
+    str — the filepath written (same as the `filepath` argument).
     """
-    # Load config first — raises PdfConfigError early if config is invalid.
+    # Validate config up front — PdfConfigError raised here if the
+    # placeholder password is still in place.
     cfg = load_pdf_config()
 
     if not cfg["password_protection"]:
-        # No encryption — write directly to the target path.
         _build_pdf_content(filepath, balance, records)
-        logger.info("PDF report written (no encryption): %s", filepath)
+        logger.info("PDF report written without encryption: %s", filepath)
         return filepath
 
-    # Encryption requested — write unencrypted to a temp file, then encrypt
-    # to the final filepath.  Temp file is always cleaned up.
+    # Encryption path:
+    #   plaintext → tmp_path  (reportlab output)
+    #   tmp_path  → filepath  (AES-256 encrypted + verified)
+    #   tmp_path  deleted unconditionally
     fd, tmp_path = tempfile.mkstemp(suffix=".pdf")
     os.close(fd)
     try:
         _build_pdf_content(tmp_path, balance, records)
         _encrypt_pdf(tmp_path, filepath, cfg["password"])
     except Exception:
-        # Remove the final target so the caller never gets a partial or
-        # unprotected file.
-        for path in (tmp_path, filepath):
+        # Ensure neither the plaintext temp nor a partial output reaches
+        # the caller under any failure mode.
+        for p in (tmp_path, filepath):
             try:
-                os.remove(path)
+                os.remove(p)
             except OSError:
                 pass
         raise
     finally:
-        # Always remove the plaintext temp file.
+        # Always remove the plaintext temp file, even on success.
         try:
             os.remove(tmp_path)
         except OSError:
