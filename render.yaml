@@ -3,7 +3,11 @@ services:
     name: telegram-finance-bot
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn bot:flask_app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+    # --workers 1  : one process = one polling thread. Never increase this.
+    # --preload    : imports bot.py once before forking so the polling thread
+    #               starts in the master process and is inherited by the worker.
+    # --timeout 120: gives slow Google Sheets / Gemini calls room to breathe.
+    startCommand: gunicorn bot:flask_app --bind 0.0.0.0:$PORT --workers 1 --preload --timeout 120
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false              
@@ -19,7 +23,5 @@ services:
         value: Transactions
       - key: GOOGLE_CREDENTIALS_PATH
         value: credentials.json
-      - key: WEBHOOK_URL
-        sync: false
       - key: PDF_PASSWORD
         sync: false

@@ -3,7 +3,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 
-from flask import Flask, request, jsonify
+from flask import Flask, jsonify
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import (
     Application,
@@ -932,20 +932,95 @@ ptb_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_messa
 ptb_app.add_handler(MessageHandler(filters.COMMAND, unknown))
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Event loop — shared for webhook mode
+# Polling thread — runs independently of Flask/Gunicorn workers
+#
+# Architecture:
+#   • A single daemon thread owns a dedicated asyncio event loop.
+#   • That loop runs ptb_app.run_polling() forever.
+#   • Flask (via Gunicorn) runs in the main thread / other workers.
+#   • The two never share an event loop, so there are no loop conflicts.
+#
+# Why not webhook mode?
+#   The service is running polling mode.  Webhook mode would require a
+#   publicly reachable HTTPS URL registered with Telegram AND the app to
+#   call set_webhook() on every deploy — polling is simpler and equally
+#   reliable for a single-instance Render Web Service.
+#
+# Why a daemon thread?
+#   Gunicorn manages the process lifecycle.  A daemon thread is cleaned up
+#   automatically when Gunicorn shuts the process down, so we never leave a
+#   zombie polling loop behind.
 # ─────────────────────────────────────────────────────────────────────────────
 
-_loop = asyncio.new_event_loop()
-asyncio.set_event_loop(_loop)
-_loop.run_until_complete(ptb_app.initialize())
-logger.info("PTB app initialised.")
+import threading   # stdlib — already available, imported here for clarity
 
-# Register bot commands with Telegram
-_loop.run_until_complete(register_commands(ptb_app))
-logger.info("Bot command menu registered.")
+_polling_started = threading.Event()   # set once polling loop is running
+_polling_thread: threading.Thread | None = None
+
+
+def _run_polling() -> None:
+    """
+    Entry point for the polling daemon thread.
+
+    Creates a fresh event loop for this thread (required — asyncio event
+    loops are not thread-safe and must not be shared across threads).
+    Runs ptb_app.run_polling() on that loop until the process exits.
+    Any unhandled exception is logged; the thread does NOT silently swallow
+    errors.
+    """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        logger.info("Telegram polling thread started — initialising PTB application.")
+        # run_polling() calls initialize(), start(), idle(), stop(), shutdown()
+        # internally.  We must NOT call initialize() separately before this or
+        # PTB will raise "Application is already initialised".
+        _polling_started.set()   # signal Flask that polling is about to start
+        ptb_app.run_polling(
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=True,   # ignore messages queued while offline
+            close_loop=True,             # close the loop when polling stops
+        )
+        logger.info("Telegram polling loop exited cleanly.")
+    except Exception:
+        logger.exception(
+            "Telegram polling thread crashed — bot will NOT respond to messages."
+        )
+    finally:
+        # Ensure the loop is closed even if run_polling() raises.
+        if not loop.is_closed():
+            loop.close()
+        logger.info("Polling thread event loop closed.")
+
+
+def _ensure_polling_started() -> None:
+    """
+    Start the polling daemon thread exactly once, regardless of how many
+    times this function is called (Gunicorn may import the module multiple
+    times in some configurations).
+    """
+    global _polling_thread
+    if _polling_thread is not None and _polling_thread.is_alive():
+        return   # already running
+
+    _polling_thread = threading.Thread(
+        target=_run_polling,
+        name="telegram-polling",
+        daemon=True,          # exits when the main process exits
+    )
+    _polling_thread.start()
+    logger.info("Telegram polling daemon thread launched (tid=%d).", _polling_thread.ident)
+
+
+# Start polling immediately when this module is imported.
+# Gunicorn imports bot.py once per worker process; the guard above ensures
+# only one polling thread exists per process.
+_ensure_polling_started()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Flask app
+# Flask application
 # ─────────────────────────────────────────────────────────────────────────────
 
 flask_app = Flask(__name__)
@@ -953,49 +1028,26 @@ flask_app = Flask(__name__)
 
 @flask_app.get("/")
 def health():
-    return jsonify({"status": "ok", "service": "telegram-finance-bot"})
-
-
-@flask_app.post("/webhook")
-def webhook():
-    try:
-        payload = request.get_json(force=True)
-        update  = Update.de_json(payload, ptb_app.bot)
-        _loop.run_until_complete(ptb_app.process_update(update))
-    except Exception as e:
-        logger.error(f"Webhook error: {e}", exc_info=True)
-    return jsonify({"ok": True})
-
-
-@flask_app.get("/set_webhook")
-def set_webhook():
-    url = os.getenv("WEBHOOK_URL", "").rstrip("/")
-    if not url:
-        return jsonify({"error": "WEBHOOK_URL not set"}), 400
-    full = f"{url}/webhook"
-    _loop.run_until_complete(ptb_app.bot.set_webhook(
-        url=full,
-        allowed_updates=["message", "callback_query", "inline_query"],
-    ))
-    return jsonify({"ok": True, "webhook_url": full})
-
-
-@flask_app.get("/delete_webhook")
-def delete_webhook():
-    _loop.run_until_complete(ptb_app.bot.delete_webhook())
-    return jsonify({"ok": True})
+    """Health-check endpoint used by Render's uptime monitor."""
+    polling_alive = _polling_thread is not None and _polling_thread.is_alive()
+    return jsonify({
+        "status": "ok",
+        "service": "telegram-finance-bot",
+        "polling": "active" if polling_alive else "stopped",
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Local dev — polling mode
+# Local development entry point
+#
+# `python bot.py` starts Flask's dev server in the main thread.
+# The polling daemon thread is already running (started above).
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    if os.getenv("WEBHOOK_URL"):
-        port = int(os.getenv("PORT", 8080))
-        logger.info(f"Webhook mode on port {port}")
-        flask_app.run(host="0.0.0.0", port=port)
-    else:
-        logger.info("Polling mode")
-        _loop.run_until_complete(ptb_app.shutdown())
-        ptb_app.run_polling(allowed_updates=Update.ALL_TYPES)
+    port = int(os.getenv("PORT", 8080))
+    logger.info("Starting Flask dev server on port %d (polling runs in background thread).", port)
+    # Use_reloader=False is required: the reloader forks the process, which
+    # would launch a second polling thread in the child and cause duplicate
+    # Telegram updates.
+    flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
