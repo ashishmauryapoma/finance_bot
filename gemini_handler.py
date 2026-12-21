@@ -152,8 +152,15 @@ Rules:
 - Note should be concise (max 10 words), in English.
 - If the message is not a financial transaction at all, return null.
 
+Payment method rules:
+- Determine HOW the transaction was paid: "Cash" or "Online".
+- "Online" if the message mentions any digital method: online, UPI, GPay, Google Pay, PhonePe, Paytm, BHIM, bank transfer, NEFT, IMPS, RTGS, debit card, card payment, credit card, net banking.
+- "Cash" if the message mentions cash (cash, in cash, by cash, cash payment).
+- If NO payment method is mentioned, use "Cash".
+- The value of payment_method must be exactly "Cash" or "Online". NEVER return provider names such as GPay, UPI, PhonePe, Paytm, NEFT, or card — always normalise them to "Online".
+
 Respond ONLY with a valid JSON object in this exact format (no markdown, no explanation):
-{{"type": "expense" or "income", "category": "<exact category name>", "amount": <number or null>, "note": "<short note>"}}"""
+{{"type": "expense" or "income", "category": "<exact category name>", "amount": <number or null>, "note": "<short note>", "payment_method": "Cash" or "Online"}}"""
 
 GOAL_DETECT_PROMPT = """You are a financial assistant. The user will send a message in English or Hindi (or a mix).
 
@@ -217,6 +224,32 @@ def _validate_category(txn_type: str, category: str) -> str:
 
     logger.warning(f"Category '{category}' not in list for type '{txn_type}', using fallback.")
     return "Other" if txn_type == "expense" else "Business Income"
+
+
+_ONLINE_PAYMENT_KEYWORDS = (
+    "online", "upi", "gpay", "google pay", "googlepay", "phonepe", "phone pe",
+    "paytm", "bhim", "bank transfer", "neft", "imps", "rtgs", "debit card",
+    "credit card", "card payment", "net banking", "netbanking",
+)
+
+
+def _normalize_payment_method(value) -> str:
+    """
+    Force the parsed payment method to exactly "Cash" or "Online".
+    Any digital-provider keyword normalises to "Online"; anything missing
+    or unrecognised defaults to "Cash" (matching pre-existing behaviour).
+    """
+    if value is None:
+        return "Cash"
+    text = str(value).strip().lower()
+    if not text:
+        return "Cash"
+    for kw in _ONLINE_PAYMENT_KEYWORDS:
+        if kw in text:
+            return "Online"
+    if "cash" in text:
+        return "Cash"
+    return "Cash"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -380,6 +413,7 @@ async def extract_transaction(text: str) -> dict | None:
             "category": category,
             "amount":   amount,
             "note":     str(data.get("note", text))[:100],
+            "payment_method": _normalize_payment_method(data.get("payment_method")),
         }
 
     except json.JSONDecodeError as e:

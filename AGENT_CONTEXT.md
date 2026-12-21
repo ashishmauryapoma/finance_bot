@@ -7,10 +7,10 @@
 A **personal Telegram finance tracking bot** for a single authenticated user. The user sends natural-language messages in English or Hindi (or a mix) describing money they spent or earned. The bot uses **Google Gemini AI** to parse those messages into structured data, then writes the records to a **Google Spreadsheet** with styled formatting.
 
 **Core capabilities:**
-- Parse free-text transactions ("spent 350 on petrol", "received 50k salary") into structured records via Gemini AI.
-- Store income and expense rows in a Google Sheets "Transactions" tab.
-- Track multiple named savings goals with progress bars, deadlines, and deposit validation.
-- Provide monthly summary, all-time balance, and recent transaction views via Telegram commands.
+- Parse free-text transactions ("spent 350 on petrol", "received 50k salary") into structured records via Gemini AI, including Cash/Online payment-method classification.
+- Store income and expense rows in a Google Sheets "Transactions" tab with an eighth "Payment Method" column holding exactly `Cash` or `Online`.
+- Maintain exactly two balance categories — Cash and Online (Union Bank of India · XXXX3291) — computed dynamically from opening balances plus the transaction ledger.
+- Provide monthly summary (`/summary`), a full dual-balance PDF report (`/summary pdf`), Cash/Online/Total balance (`/balance`), and recent transaction views via Telegram commands.
 - Password-protect the bot with in-memory per-session authentication.
 - Deploy as a Flask + Gunicorn webhook server on Render, or run locally in polling mode.
 
@@ -21,11 +21,15 @@ A **personal Telegram finance tracking bot** for a single authenticated user. Th
 ```
 finance_bot-main/
 ├── bot.py                # Orchestrator — Telegram handlers, Flask server, all app logic
-├── gemini_handler.py     # AI layer — NLP parsing via Google Gemini
-├── sheets_handler.py     # Persistence layer — all Google Sheets reads/writes + styling
+├── gemini_handler.py     # AI layer — NLP parsing + payment-method detection via Google Gemini
+├── sheets_handler.py     # Persistence layer — all Google Sheets reads/writes + styling + dual-balance engine
+├── balance_config.py     # Loads opening balances / bank metadata from config/balance_config.json
+├── pdf_report.py         # Builds the dual-balance PDF report (used by /summary pdf)
 ├── auth.py               # Authentication — password check, in-memory session store
 ├── goal_handler.py       # Formatting — Markdown cards for goal display
 ├── utils.py              # Formatting — Markdown for transactions, summary, recent list
+├── config/
+│   └── balance_config.json  # Opening balances + online bank details (editable, not code)
 ├── requirements.txt      # Python dependencies
 ├── Procfile              # Gunicorn startup command for Heroku-compatible hosts
 ├── render.yaml           # Render.com deployment configuration
@@ -133,14 +137,17 @@ All Google Sheets I/O via `gspread` with a service account. Uses the Sheets API 
 #### Transactions Sheet
 
 Sheet name from `SHEET_NAME` env var (default: `"Transactions"`).  
-Headers: `["Date", "Timestamp", "Type", "Category", "Amount", "Note", "User"]`
+Headers: `["Date", "Timestamp", "Type", "Category", "Amount", "Note", "User", "Payment Method"]`  
+The Payment Method column stores ONLY `"Cash"` or `"Online"` — every digital keyword (UPI, GPay, PhonePe, Paytm, NEFT, card, …) is normalized to `"Online"` by `normalize_payment_method()` before saving. Legacy rows without the column are migrated once and backfilled with `"Cash"`.
 
 | Function | Description |
 |---|---|
-| `append_transaction(row: dict)` | Appends a row, then calls `_style_new_row()` to apply alternating bg colors and green/red text on the Amount column |
-| `get_recent_transactions(user_id, limit)` | Returns last N rows reversed (newest first), default limit 10 |
+| `append_transaction(row: dict)` | Appends a row with normalized Payment Method, then calls `_style_new_row()` |
+| `get_recent_transactions(user_id, limit)` | Returns last N rows reversed (newest first), each with normalized Payment Method |
+| `get_all_transaction_records()` | Every transaction as a dict, chronological order — used by the PDF report |
 | `get_summary(user_id)` | Filters current month rows, aggregates income/expense/per-category totals |
-| `get_balance(user_id)` | All-time and current-month income/expense aggregation, identifies top expense category |
+| `get_balance(user_id)` | Dual-balance engine: Cash/Online opening + income − expenses, plus Total Available Balance |
+| `normalize_payment_method(value)` | Maps any payment text to exactly `"Cash"` or `"Online"` |
 
 #### Goals Sheet
 
@@ -222,6 +229,7 @@ Contains `CATEGORY_EMOJI` and `TYPE_EMOJI` dicts for icon decoration.
 | `httpx==0.27.2` | HTTP client (PTB dependency) |
 | `gunicorn==22.0.0` | WSGI production server |
 | `python-dotenv==1.0.1` | `.env` file loading |
+| `reportlab==4.2.5` | PDF report generation for `/summary pdf` |
 
 ---
 
@@ -325,9 +333,9 @@ Telegram → POST /webhook (Flask in bot.py)
 
 ### Transactions sheet
 
-| Date | Timestamp | Type | Category | Amount | Note | User |
-|---|---|---|---|---|---|---|
-| 28-11-2026 | 09:15:30 AM | expense | Eating Out / Restaurants | 450.0 | dinner | ashish |
+| Date | Timestamp | Type | Category | Amount | Note | User | Payment Method |
+|---|---|---|---|---|---|---|---|
+| 28-11-2026 | 09:15:30 AM | expense | Eating Out / Restaurants | 450.0 | dinner | ashish | Online |
 
 - Date format: `DD-MM-YYYY`
 - Timestamp format: `HH:MM:SS AM/PM` (12-hour IST)
@@ -395,7 +403,8 @@ On first run, `sheets_handler.py` auto-creates and styles the "Transactions" and
 | Goal deposits also written to Transactions sheet | Net balance is computed entirely from transaction rows. Logging goal deposits as "Goal Saving" expenses and refunds as "Goal Refund" income keeps the balance math correct without a separate calculation. |
 | Gemini retry with exponential backoff | Gemini's free-tier API returns HTTP 429 under load. Retrying with backoff avoids surfacing transient quota errors to the user. |
 | `BOT_PASSWORD` supports both plaintext and SHA-256 | Allows storing the password in a more secure hashed form without changing the auth code. |
-| Lazy singleton caches for Sheets clients | Avoids re-authenticating on every message. `clear_goal_cache()` exists for cases where the Goals sheet must be force-reloaded after structural changes. |
+| Lazy singleton caches for Sheets clients | Avoids re-authenticating on every message. Worksheet objects are intentionally NOT cached — a fresh reference is fetched on every operation so manual edits/deletions/payment-method changes in the Sheets UI are always reflected (the ledger is the single source of truth). |
+| Exactly two balance categories — Cash and Online | All digital providers normalize to a single `"Online"` value; opening balances live in `config/balance_config.json`, never in Python. Balances are always recomputed from the ledger so edits and deletions flow through automatically. |
 
 ---
 
@@ -417,3 +426,43 @@ On first run, `sheets_handler.py` auto-creates and styles the "Transactions" and
 
 **Making sessions persistent:**
 - Replace the `_sessions` dict in `auth.py` with a file-backed or Redis-backed store. The interface (`is_authenticated`, `set_authenticated`) is unchanged, so no other file needs to change.
+
+---
+
+## 10. Dual-Balance System (Cash & Online)
+
+The bot maintains exactly two balance categories: **Cash** and **Online** (single online account: Union Bank of India · XXXX3291). No additional payment methods, wallets, or account columns exist.
+
+### Payment-method detection
+
+`gemini_handler.SYSTEM_PROMPT` instructs Gemini to return `"payment_method": "Cash" | "Online"`. Provider keywords (UPI, GPay, Google Pay, PhonePe, Paytm, BHIM, bank transfer, NEFT, IMPS, RTGS, debit/credit card, net banking) all normalize to `Online`; cash mentions map to `Cash`; when nothing is mentioned the default is `Cash` (preserving legacy behaviour). `gemini_handler._normalize_payment_method()` and `sheets_handler.normalize_payment_method()` enforce this on every write, so a provider name can never reach the sheet.
+
+### Balance formulas
+
+```
+Cash Balance   = Opening Cash   + Cash Income   − Cash Expenses
+Online Balance = Opening Online + Online Income − Online Expenses
+Total Available Balance = Cash Balance + Online Balance
+```
+
+Opening balances are read from `config/balance_config.json` via `balance_config.load_balance_config()` — never hardcoded in Python. To set opening balances, edit that JSON file:
+
+```json
+{
+    "cash":   { "opening_balance": 1000, "currency": "INR" },
+    "online": { "opening_balance": 5000, "currency": "INR",
+                "bank_name": "Union Bank of India", "account_number": "XXXX3291" }
+}
+```
+
+### `/balance` output (exact layout)
+
+Plain text (no Markdown), showing only Cash balance, Online balance with bank details, and Total Available Balance — no income/expense stats, transaction counts, or goal breakdowns.
+
+### `/summary pdf`
+
+The existing `/summary` command accepts an optional `pdf` argument. `/summary pdf` generates a reportlab PDF (`pdf_report.build_balance_pdf`) containing: Financial Overview (opening/income/expenses/closing for Cash and Online + Total Available Balance), Cash Transaction History, Online Transaction History, and the Complete Transaction History with columns Date · Type · Category · Payment Method · Amount. It reuses `sheets_handler.get_balance()` so PDF figures always match `/balance`.
+
+### Google Sheets migration
+
+Automatic and one-time: when `_get_txn_sheet()` finds the legacy 7-column header, it appends the `Payment Method` header in column H and backfills every existing data row with `Cash`, then re-applies header styling. Historical data is preserved; rows edited later in the Sheets UI (including flipping Cash ↔ Online or deleting rows) are picked up automatically because every read fetches fresh sheet state.

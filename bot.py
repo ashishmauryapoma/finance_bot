@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from gemini_handler import extract_transaction, detect_goal_deposit
 from sheets_handler import (
     append_transaction, get_recent_transactions,
-    get_summary, get_balance,
+    get_summary, get_balance, get_all_transaction_records,
     get_all_goals, get_goal_by_name, get_active_goals, get_completed_goals,
     create_goal, add_to_goal, break_goal, find_similar_goals, clear_goal_cache,
 )
@@ -49,6 +49,11 @@ def _ist_now() -> datetime:
 
 def _build_row(transaction: dict, username: str) -> dict:
     now = _ist_now()
+    payment_method = transaction.get("payment_method") or "Cash"
+    if str(payment_method).strip().lower() != "online":
+        payment_method = "Cash"
+    else:
+        payment_method = "Online"
     return {
         "date":      now.strftime("%d-%m-%Y"),
         "timestamp": now.strftime("%I:%M:%S %p"),
@@ -57,11 +62,13 @@ def _build_row(transaction: dict, username: str) -> dict:
         "amount":    transaction.get("amount", 0),
         "note":      transaction.get("note", ""),
         "user":      username,
+        "payment_method": payment_method,
     }
 
 
 def _format_saved(row: dict) -> str:
     type_label = "💸 Expense" if row["type"] == "expense" else "💰 Income"
+    pay_label = "📱 Online" if row.get("payment_method") == "Online" else "💵 Cash"
     return (
         f"✅ *Transaction Saved!*\n"
         f"{'─' * 28}\n"
@@ -69,6 +76,7 @@ def _format_saved(row: dict) -> str:
         f"💱 *Type:*      {type_label}\n"
         f"📂 *Category:* {row['category']}\n"
         f"💵 *Amount:*   ₹{row['amount']:,.2f}\n"
+        f"💳 *Paid via:* {pay_label}\n"
         f"📝 *Note:*      {row['note']}\n"
         f"{'─' * 28}"
     )
@@ -78,8 +86,8 @@ async def register_commands(app: Application) -> None:
     commands = [
         BotCommand("start", "Start bot & login"),
         BotCommand("recent", "Show last 10 transactions"),
-        BotCommand("summary", "Monthly income/expense summary"),
-        BotCommand("balance", "View net balance & goals breakdown"),
+        BotCommand("summary", "Monthly summary (/summary pdf for PDF report)"),
+        BotCommand("balance", "Cash / Online / Total available balance"),
         BotCommand("goal", "Manage savings goals (set/add/view/break/list)"),
         BotCommand("logout", "Log out from bot"),
         BotCommand("help", "Show help & all available commands"),
@@ -102,7 +110,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🔧 *Commands:*\n"
             "/recent — Last 10 transactions\n"
             "/summary — Monthly summary\n"
-            "/balance — Balance details\n"
+            "/balance — Cash / Online / Total balance\n"
             "/goal — Savings goal tracker\n"
             "/logout — Log out\n"
             "/help — Help",
@@ -289,6 +297,45 @@ async def summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authenticated(user_id):
         await update.message.reply_text("🔐 Please /start first.")
         return
+
+    # /summary pdf — full dual-balance PDF report (no new command introduced)
+    if context.args and context.args[0].lower() == "pdf":
+        await update.message.reply_text("⏳ Generating PDF report...")
+        import tempfile, os as _os
+        from pdf_report import build_balance_pdf, PdfConfigError
+        fd, path = tempfile.mkstemp(suffix=".pdf")
+        _os.close(fd)
+        try:
+            data    = get_balance(user_id)
+            records = get_all_transaction_records()
+            build_balance_pdf(path, data, records)
+            # Only send if the file exists and is non-empty (encryption succeeded)
+            if not _os.path.exists(path) or _os.path.getsize(path) == 0:
+                raise RuntimeError("PDF file is missing or empty after generation.")
+            with open(path, "rb") as fh:
+                await update.message.reply_document(
+                    document=fh,
+                    filename=f"finance_report_{_ist_now().strftime('%d%m%Y_%H%M')}.pdf",
+                    caption="📊 Full finance report — Cash & Online breakdown\n🔒 Password protected",
+                )
+        except PdfConfigError as e:
+            logger.error("PDF config error: %s", e)
+            await update.message.reply_text(
+                "⚠️ *PDF generation failed — password not configured.*\n\n"
+                "Set a real password in `config/pdf_config.json` or the `PDF_PASSWORD` "
+                "environment variable, then try again.",
+                parse_mode="Markdown",
+            )
+        except Exception as e:
+            logger.error("Summary PDF error: %s", type(e).__name__, exc_info=True)
+            await update.message.reply_text("⚠️ Could not generate PDF. Try again later.")
+        finally:
+            try:
+                _os.remove(path)
+            except OSError:
+                pass
+        return
+
     await update.message.reply_text("⏳ Calculating summary...")
     try:
         data = get_summary(user_id)
@@ -305,51 +352,34 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text("⏳ Calculating balance...")
     try:
-        data    = get_balance(user_id)
-        net_all = data["net_balance"]
-        icon    = "🟢" if net_all >= 0 else "🔴"
-        
-        # Gather goal info
-        active_goals = get_active_goals()
-        completed_goals = get_completed_goals()
-        
-        total_locked = sum(float(g.get("Saved", 0)) for g in completed_goals)
-        total_saved_active = sum(float(g.get("Saved", 0)) for g in active_goals)
-        
-        lines = [
-            f"{icon} *Net Balance: ₹{net_all:,.2f}*",
-            f"{'─' * 32}",
-        ]
-        
-        # Active goals breakdown
-        if active_goals:
-            lines.append(f"\n✅ *Active Goals ({len(active_goals)}):*")
-            for goal in active_goals:
-                name = goal.get("Name", "")
-                saved = float(goal.get("Saved", 0))
-                target = float(goal.get("Target", 0))
-                remaining = target - saved
-                pct = (saved / target * 100) if target > 0 else 0
-                lines.append(
-                    f"   • {name}: ₹{saved:,.0f}/₹{target:,.0f} ({pct:.0f}%) — ₹{remaining:,.0f} to go"
-                )
-            lines.append(f"   💰 Total in Active: ₹{total_saved_active:,.2f}")
-        
-        # Completed goals (locked amount)
-        if completed_goals:
-            lines.append(f"\n✨ *Completed Goals ({len(completed_goals)}):*")
-            for goal in completed_goals:
-                name = goal.get("Name", "")
-                saved = float(goal.get("Saved", 0))
-                lines.append(f"   🔒 {name}: ₹{saved:,.2f} (locked)")
-            lines.append(f"   🔐 Total Locked: ₹{total_locked:,.2f}")
-        
-        lines.append(f"\n{'─' * 32}")
-        
-        msg = "\n".join(lines)
-        await update.message.reply_text(msg, parse_mode="Markdown")
+        data = get_balance(user_id)
+
+        cash   = data["cash_balance"]
+        online = data["online_balance"]
+        total  = data["total_balance"]
+        bank   = data.get("bank_name", "")
+        acct   = data.get("account_number", "")
+
+        msg = (
+            "💵 CASH BALANCE\n"
+            f"₹ {cash:,.2f}\n"
+            "\n"
+            "🏦 ONLINE BALANCE\n"
+            f"{bank}\n"
+            f"Account: {acct}\n"
+            "\n"
+            f"₹ {online:,.2f}\n"
+            "\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "\n"
+            "💎 TOTAL AVAILABLE BALANCE\n"
+            f"₹ {total:,.2f}\n"
+            "\n"
+            "━━━━━━━━━━━━━━"
+        )
+        await update.message.reply_text(msg)
     except Exception as e:
-        logger.error(f"Balance error: {e}")
+        logger.error(f"Balance error: {e}", exc_info=True)
         await update.message.reply_text("⚠️ Could not fetch. Try again later.")
 
 
@@ -360,7 +390,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📋 *Transactions*\n"
         "/recent — Last 10 entries\n"
         "/summary — Monthly summary\n"
-        "/balance — Net balance + goals breakdown\n\n"
+        "/summary pdf — Full PDF report (Cash & Online breakdown)\n"
+        "/balance — Cash / Online / Total available balance\n\n"
         "🎯 *Goal Tracker (Multiple Goals)*\n"
         "/goal — Show all goals\n"
         "/goal list — List all goals\n"
@@ -677,7 +708,7 @@ async def _goal_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 active_goals = get_active_goals()
                 completed_goals = get_completed_goals()
                 balance_data = get_balance(str(query.from_user.id))
-                net_balance = balance_data.get("net_balance", 0)
+                net_balance = balance_data.get("total_balance", 0)
                 
                 # Build detailed summary
                 lines = [

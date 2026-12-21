@@ -16,6 +16,7 @@ import gspread
 from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 from dotenv import load_dotenv
+from balance_config import load_balance_config
 
 load_dotenv()
 
@@ -26,7 +27,47 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
-HEADERS = ["Date", "Timestamp", "Type", "Category", "Amount", "Note", "User"]
+HEADERS = ["Date", "Timestamp", "Type", "Category", "Amount", "Note", "User", "Payment Method"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Payment method normalisation — exactly two categories: Cash and Online
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Every digital payment keyword normalises to the single value "Online".
+ONLINE_KEYWORDS = (
+    "online", "upi", "gpay", "google pay", "googlepay", "phonepe", "phone pe",
+    "paytm", "bhim", "bank transfer", "neft", "imps", "rtgs", "debit card",
+    "credit card", "card payment", "card", "net banking", "netbanking",
+    "online transfer", "internet banking",
+)
+
+CASH_KEYWORDS = ("cash",)
+
+
+def normalize_payment_method(value, default: str = "Cash") -> str:
+    """
+    Normalise any payment method text to exactly "Cash" or "Online".
+
+    - Provider names (UPI, GPay, PhonePe, Paytm, NEFT, card, ...) → "Online"
+    - Cash mentions → "Cash"
+    - Anything unrecognised / empty → `default` (which callers set to "Cash"
+      to preserve the pre-existing behaviour for messages and old rows).
+    """
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    for kw in ONLINE_KEYWORDS:
+        if kw in text:
+            return "Online"
+    for kw in CASH_KEYWORDS:
+        if kw in text:
+            return "Cash"
+    # Exact canonical values pass straight through
+    if text == "online":
+        return "Online"
+    return default
 
 HEADER_BG        = {"red": 0.157, "green": 0.306, "blue": 0.612}   # deep blue
 HEADER_FG        = {"red": 1.0,   "green": 1.0,   "blue": 1.0}     # white
@@ -149,12 +190,27 @@ def _get_txn_sheet():
     ws = _get_or_create(sheet_name)
 
     existing = ws.row_values(1)
-    if existing != HEADERS:
-        # Sheet is brand-new or headers were wiped — set them up once.
-        if not existing:
-            ws.insert_row(HEADERS, 1)
-        else:
-            ws.update("A1", [HEADERS], value_input_option="RAW")
+
+    if not existing:
+        # Brand-new sheet — write the full 8-column header row.
+        ws.insert_row(HEADERS, 1)
+        _apply_txn_header_style(ws)
+    elif existing[:7] == HEADERS[:7] and len(existing) < len(HEADERS):
+        # Legacy 7-column sheet — migrate to 8 columns:
+        # add the "Payment Method" header and backfill every historical
+        # transaction with "Cash" (historical rows had no payment method,
+        # so Cash is the compatible default).
+        ws.update("H1", [[HEADERS[-1]]], value_input_option="RAW")
+        all_values = ws.get_all_values()
+        n_data = len(all_values) - 1
+        if n_data > 0:
+            ws.update(f"H2:H{n_data + 1}", [["Cash"]] * n_data,
+                      value_input_option="RAW")
+        _apply_txn_header_style(ws)
+        logger.info("Migrated Transactions sheet to 8 columns (Payment Method backfilled as Cash)")
+    elif existing != HEADERS:
+        # Headers present but wrong — rewrite them once.
+        ws.update("A1", [HEADERS], value_input_option="RAW")
         _apply_txn_header_style(ws)
 
     return ws
@@ -164,7 +220,7 @@ def _apply_txn_header_style(ws):
     """Bold colored header row + freeze + column widths + force text format on date/timestamp."""
     ss      = _connect()
     sid     = ws.id
-    col_pxs = [110, 130, 90, 140, 100, 220, 110]   # Date, Timestamp, Type, Category, Amount, Note, User
+    col_pxs = [110, 130, 90, 140, 100, 220, 110, 130]   # Date, Timestamp, Type, Category, Amount, Note, User, Payment Method
 
     requests = [_freeze_request(sid, rows=1)]
     requests += [_col_width_request(sid, i, px) for i, px in enumerate(col_pxs)]
@@ -281,6 +337,9 @@ def append_transaction(row: dict):
     except (ValueError, TypeError):
         amount = 0.0
 
+    # Normalise the payment method — only "Cash" or "Online" ever gets stored.
+    payment_method = normalize_payment_method(row.get("payment_method", "Cash"))
+
     values = [
         row.get("date", now_ist.strftime("%d-%m-%Y")),
         row.get("timestamp", now_ist.strftime("%I:%M:%S %p")),   # time only, 12-hr
@@ -289,6 +348,7 @@ def append_transaction(row: dict):
         round(amount, 2),
         row.get("note", ""),
         row.get("user", ""),
+        payment_method,
     ]
 
     ws.append_row(values, value_input_option="RAW")
@@ -308,8 +368,36 @@ def get_recent_transactions(user_id: str = None, limit: int = 10) -> list[dict]:
         return []
     header   = all_values[0]
     data     = all_values[1:]
-    records  = [dict(zip(header, row)) for row in data]
+    records  = [_normalize_record(dict(zip(header, row))) for row in data]
     return list(reversed(records))[:limit]
+
+
+def get_all_transaction_records() -> list[dict]:
+    """
+    Return every transaction as a dict, in chronological (oldest-first) order.
+    Each record includes a normalised "Payment Method" of exactly "Cash"
+    or "Online".  Used by the PDF report; reads live from the sheet so it
+    reflects manual edits, deletions and payment-method changes made in the
+    Google Sheets UI.
+    """
+    ws = _get_txn_sheet()
+    all_values = ws.get_all_values()
+    if len(all_values) < 2:
+        return []
+    header = all_values[0]
+    return [_normalize_record(dict(zip(header, row))) for row in all_values[1:]]
+
+
+def _normalize_record(record: dict) -> dict:
+    """
+    Ensure a transaction record always carries a canonical Payment Method.
+    Blank / missing values (legacy rows) default to "Cash"; any provider
+    text (UPI, GPay, ...) is normalised to "Online".
+    """
+    record["Payment Method"] = normalize_payment_method(
+        record.get("Payment Method", "Cash")
+    )
+    return record
 
 
 def get_summary(user_id: str = None) -> dict:
@@ -360,64 +448,87 @@ def get_summary(user_id: str = None) -> dict:
 
 def get_balance(user_id: str = None) -> dict:
     """
-    Return a running balance breakdown:
-    - All-time total income, total expense, net balance
-    - Current month income, expense, net
-    - Largest expense category this month
+    Dual-balance breakdown (Cash and Online):
+
+        Cash Balance   = Opening Cash   + Cash Income   − Cash Expenses
+        Online Balance = Opening Online + Online Income − Online Expenses
+        Total Balance  = Cash Balance + Online Balance
+
+    Opening balances come from config/balance_config.json (never hardcoded).
+    Everything else is computed live from the Transactions sheet, so manual
+    edits, deletions, and payment-method changes in the sheet are reflected
+    automatically.  The ledger is the single source of truth — no stored
+    running balances exist.
     """
     ws         = _get_txn_sheet()
     all_values = ws.get_all_values()
-    cur_month  = datetime.now(_IST).strftime("%m-%Y")
 
-    all_income = all_expense = 0.0
-    month_income = month_expense = 0.0
-    month_cats: dict = defaultdict(float)
+    cfg = load_balance_config()
+    opening_cash   = float(cfg["cash"].get("opening_balance", 0) or 0)
+    opening_online = float(cfg["online"].get("opening_balance", 0) or 0)
+
+    cash_income = cash_expense = 0.0
+    online_income = online_expense = 0.0
 
     if len(all_values) >= 2:
         header = [h.strip().lower() for h in all_values[0]]
         try:
-            i_date = header.index("date")
             i_type = header.index("type")
-            i_cat  = header.index("category")
             i_amt  = header.index("amount")
         except ValueError:
-            i_date, i_type, i_cat, i_amt = 0, 2, 3, 4
+            i_type, i_amt = 2, 4
+        try:
+            i_pm = header.index("payment method")
+        except ValueError:
+            i_pm = 7   # 8th column position for legacy/migrated sheets
 
         for row in all_values[1:]:
             if len(row) <= i_amt:
                 continue
             try:
                 amt = float(row[i_amt])
-            except (ValueError, TypeError):
+            except (TypeError, ValueError):
                 continue
-            t        = row[i_type].strip().lower()
-            date_str = row[i_date].strip()
-            cat      = row[i_cat].strip() or "Other"
-            is_month = len(date_str) >= 7 and date_str[3:] == cur_month
+
+            pm = normalize_payment_method(
+                row[i_pm] if len(row) > i_pm else "Cash"
+            )
+            t = row[i_type].strip().lower()
 
             if t == "income":
-                all_income += amt
-                if is_month:
-                    month_income += amt
+                if pm == "Online":
+                    online_income += amt
+                else:
+                    cash_income += amt
             else:
-                all_expense += amt
-                if is_month:
-                    month_expense += amt
-                    month_cats[cat] += amt
+                if pm == "Online":
+                    online_expense += amt
+                else:
+                    cash_expense += amt
 
-    top_cat = max(month_cats, key=month_cats.get) if month_cats else "—"
-    top_cat_amt = month_cats.get(top_cat, 0)
+    cash_balance   = round(opening_cash + cash_income - cash_expense, 2)
+    online_balance = round(opening_online + online_income - online_expense, 2)
+    total_balance  = round(cash_balance + online_balance, 2)
 
     return {
-        "month":          datetime.now(_IST).strftime("%B %Y"),
-        "all_income":     all_income,
-        "all_expense":    all_expense,
-        "net_balance":    all_income - all_expense,
-        "month_income":   month_income,
-        "month_expense":  month_expense,
-        "month_net":      month_income - month_expense,
-        "top_category":   top_cat,
-        "top_cat_amount": top_cat_amt,
+        "month":            datetime.now(_IST).strftime("%B %Y"),
+        # Dual-balance figures
+        "opening_cash":     opening_cash,
+        "cash_income":      cash_income,
+        "cash_expense":     cash_expense,
+        "cash_balance":     cash_balance,
+        "opening_online":   opening_online,
+        "online_income":    online_income,
+        "online_expense":   online_expense,
+        "online_balance":   online_balance,
+        "total_balance":    total_balance,
+        # Kept for backward compatibility with existing callers — the net
+        # total available balance across both payment categories.
+        "net_balance":      total_balance,
+        # Bank metadata for display (from balance_config.json)
+        "bank_name":        cfg["online"].get("bank_name", ""),
+        "account_number":  cfg["online"].get("account_number", ""),
+        "currency":        cfg["online"].get("currency", "INR"),
     }
 
 

@@ -2,6 +2,9 @@
 .env
 credentials.json
 
+# Config files that may contain passwords — NEVER commit these
+config/pdf_config.json
+
 # Python
 __pycache__/
 *.py[cod]

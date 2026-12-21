@@ -44,6 +44,8 @@ def format_confirmation(row: dict) -> str:
     category = row.get("category", "Other")
     note = row.get("note", "")
     date = row.get("date", datetime.now().strftime("%Y-%m-%d"))
+    payment = row.get("payment_method", row.get("Payment Method", "Cash")) or "Cash"
+    payment = "Online" if str(payment).strip().lower() == "online" else "Cash"
 
     type_label = "Expense" if t == "expense" else "Income"
     amount_fmt = f"₹{amount:,.2f}".rstrip("0").rstrip(".")
@@ -55,6 +57,7 @@ def format_confirmation(row: dict) -> str:
         f"💰 *Type:* {type_label}\n"
         f"{_cat_emoji(category)} *Category:* {category}\n"
         f"💵 *Amount:* {amount_fmt}\n"
+        f"💳 *Payment:* {payment}\n"
         f"📝 *Note:* {note}\n"
         f"{'─' * 28}\n"
         f"✅ Saved to Google Sheets!"
@@ -83,9 +86,12 @@ def format_recent(rows: list) -> str:
         sign = "+" if t == "income" else "-"
         emoji = _type_emoji(t)
         cat_icon = _cat_emoji(category)
+        pm = str(row.get("Payment Method", "Cash")) or "Cash"
+        pm = "Online" if pm.strip().lower() == "online" else "Cash"
+        pm_icon = "📱" if pm == "Online" else "💵"
 
         line = (
-            f"{emoji} *{sign}{amount_fmt}*  {cat_icon} {category}\n"
+            f"{emoji} *{sign}{amount_fmt}*  {cat_icon} {category} · {pm_icon} {pm}\n"
             f"   📅 {date}  |  📝 {note[:30]}"
         )
         lines.append(line)

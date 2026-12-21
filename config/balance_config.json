@@ -1,0 +1,12 @@
+{
+    "cash": {
+        "opening_balance": 0,
+        "currency": "INR"
+    },
+    "online": {
+        "opening_balance": 0,
+        "currency": "INR",
+        "bank_name": "Union Bank of India",
+        "account_number": "XXXX3291"
+    }
+}
