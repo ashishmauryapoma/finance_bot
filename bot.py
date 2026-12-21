@@ -954,73 +954,58 @@ ptb_app.add_handler(MessageHandler(filters.COMMAND, unknown))
 
 import threading   # stdlib — already available, imported here for clarity
 
-_polling_started = threading.Event()   # set once polling loop is running
 _polling_thread: threading.Thread | None = None
+_polling_crash_reason: str = ""          # stores last exception if thread crashes
 
 
 def _run_polling() -> None:
     """
     Entry point for the polling daemon thread.
-
-    Creates a fresh event loop for this thread (required — asyncio event
-    loops are not thread-safe and must not be shared across threads).
-    Runs ptb_app.run_polling() on that loop until the process exits.
-    Any unhandled exception is logged; the thread does NOT silently swallow
-    errors.
+    Owns its own asyncio event loop — never shares with Flask's thread.
     """
+    global _polling_crash_reason
+    _polling_crash_reason = ""
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
     try:
-        logger.info("Telegram polling thread started — initialising PTB application.")
-        # run_polling() calls initialize(), start(), idle(), stop(), shutdown()
-        # internally.  We must NOT call initialize() separately before this or
-        # PTB will raise "Application is already initialised".
-        _polling_started.set()   # signal Flask that polling is about to start
+        logger.info("Polling thread: starting run_polling().")
         ptb_app.run_polling(
             allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=True,   # ignore messages queued while offline
-            close_loop=True,             # close the loop when polling stops
+            drop_pending_updates=True,
+            close_loop=True,
         )
-        logger.info("Telegram polling loop exited cleanly.")
-    except Exception:
-        logger.exception(
-            "Telegram polling thread crashed — bot will NOT respond to messages."
-        )
+        logger.info("Polling thread: run_polling() returned (clean exit).")
+    except Exception as exc:
+        _polling_crash_reason = repr(exc)
+        logger.exception("Polling thread CRASHED: %s", exc)
     finally:
-        # Ensure the loop is closed even if run_polling() raises.
         if not loop.is_closed():
             loop.close()
         logger.info("Polling thread event loop closed.")
 
 
-def _ensure_polling_started() -> None:
-    """
-    Start the polling daemon thread exactly once per process.
-
-    Safe against:
-    - Multiple calls from the same process (is_alive guard).
-    - Post-fork stale Thread objects (is_alive returns False in the child
-      even though the reference is not None — we restart in that case).
-    """
+def _start_polling_thread() -> None:
+    """Create and start a fresh polling daemon thread."""
     global _polling_thread
-    if _polling_thread is not None and _polling_thread.is_alive():
-        return   # already running in this process
-
-    # Either first call, or we're in a forked child where the thread died.
     _polling_thread = threading.Thread(
         target=_run_polling,
         name="telegram-polling",
-        daemon=True,          # exits when the main process exits
+        daemon=True,
     )
     _polling_thread.start()
-    logger.info("Telegram polling daemon thread launched (tid=%d).", _polling_thread.ident)
+    logger.info("Polling thread launched (tid=%d).", _polling_thread.ident)
 
 
-# Start polling immediately when this module is imported.
-# Gunicorn imports bot.py once per worker process; the guard above ensures
-# only one polling thread exists per process.
-_ensure_polling_started()
+def _ensure_polling() -> None:
+    """Start or restart the polling thread if it is not alive."""
+    if _polling_thread is None or not _polling_thread.is_alive():
+        _start_polling_thread()
+
+
+# Start immediately on module import (runs in the Gunicorn worker process).
+_ensure_polling()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1033,11 +1018,41 @@ flask_app = Flask(__name__)
 @flask_app.get("/")
 def health():
     """Health-check endpoint used by Render's uptime monitor."""
-    polling_alive = _polling_thread is not None and _polling_thread.is_alive()
-    return jsonify({
+    alive = _polling_thread is not None and _polling_thread.is_alive()
+    resp = {
         "status": "ok",
         "service": "telegram-finance-bot",
-        "polling": "active" if polling_alive else "stopped",
+        "polling": "active" if alive else "stopped",
+    }
+    if not alive and _polling_crash_reason:
+        resp["last_error"] = _polling_crash_reason
+    return jsonify(resp)
+
+
+@flask_app.get("/restart_polling")
+def restart_polling():
+    """Manually restart the polling thread (use if polling=stopped)."""
+    _ensure_polling()
+    alive = _polling_thread is not None and _polling_thread.is_alive()
+    return jsonify({
+        "polling": "active" if alive else "stopped",
+        "last_error": _polling_crash_reason or None,
+    })
+
+
+@flask_app.get("/debug")
+def debug():
+    """Expose thread state for diagnosing polling issues."""
+    import sys
+    t = _polling_thread
+    return jsonify({
+        "thread_name":    t.name if t else None,
+        "thread_id":      t.ident if t else None,
+        "thread_alive":   t.is_alive() if t else False,
+        "thread_daemon":  t.daemon if t else None,
+        "last_error":     _polling_crash_reason or None,
+        "python_version": sys.version,
+        "token_set":      bool(os.getenv("TELEGRAM_BOT_TOKEN")),
     })
 
 
