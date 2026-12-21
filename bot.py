@@ -996,14 +996,18 @@ def _run_polling() -> None:
 
 def _ensure_polling_started() -> None:
     """
-    Start the polling daemon thread exactly once, regardless of how many
-    times this function is called (Gunicorn may import the module multiple
-    times in some configurations).
+    Start the polling daemon thread exactly once per process.
+
+    Safe against:
+    - Multiple calls from the same process (is_alive guard).
+    - Post-fork stale Thread objects (is_alive returns False in the child
+      even though the reference is not None — we restart in that case).
     """
     global _polling_thread
     if _polling_thread is not None and _polling_thread.is_alive():
-        return   # already running
+        return   # already running in this process
 
+    # Either first call, or we're in a forked child where the thread died.
     _polling_thread = threading.Thread(
         target=_run_polling,
         name="telegram-polling",

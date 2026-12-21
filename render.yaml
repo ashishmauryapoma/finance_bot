@@ -4,10 +4,13 @@ services:
     runtime: python
     buildCommand: pip install -r requirements.txt
     # --workers 1  : one process = one polling thread. Never increase this.
-    # --preload    : imports bot.py once before forking so the polling thread
-    #               starts in the master process and is inherited by the worker.
     # --timeout 120: gives slow Google Sheets / Gemini calls room to breathe.
-    startCommand: gunicorn bot:flask_app --bind 0.0.0.0:$PORT --workers 1 --preload --timeout 120
+    # NOTE: do NOT add --preload. --preload makes Gunicorn import bot.py in
+    # the master process then fork() a worker. POSIX fork() does not copy
+    # threads, so the polling thread dies in the master and never starts in
+    # the worker. Without --preload, Gunicorn imports bot.py directly inside
+    # the worker process, so the thread starts correctly there.
+    startCommand: gunicorn bot:flask_app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false              
