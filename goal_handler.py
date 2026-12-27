@@ -1,6 +1,6 @@
 """
-goal_handler.py — Goal Tracker helpers
-Formatting and progress bar logic for the single active goal feature.
+Formatting helpers for goal display messages sent via Telegram.
+All functions are pure — no I/O, no side effects.
 """
 
 from datetime import datetime, timezone, timedelta
@@ -11,12 +11,10 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 def make_progress_bar(saved: float, target: float, length: int = 10) -> str:
     percent = min(saved / target, 1.0) if target > 0 else 0.0
     filled  = int(percent * length)
-    bar     = "█" * filled + "░" * (length - filled)
-    return f"[{bar}] {percent * 100:.1f}%"
+    return f"[{'█' * filled}{'░' * (length - filled)}] {percent * 100:.1f}%"
 
 
 def _days_left(deadline_str: str) -> int | None:
-    """Return days remaining to deadline, or None if no deadline set."""
     if not deadline_str or not deadline_str.strip():
         return None
     try:
@@ -28,9 +26,8 @@ def _days_left(deadline_str: str) -> int | None:
 
 
 def _daily_needed(saved: float, target: float, deadline_str: str) -> str | None:
-    """Return daily saving amount needed as formatted string, or None."""
     days = _days_left(deadline_str)
-    if not days or days == 0:
+    if not days:
         return None
     remaining = target - saved
     if remaining <= 0:
@@ -39,7 +36,6 @@ def _daily_needed(saved: float, target: float, deadline_str: str) -> str | None:
 
 
 def format_goal_card(goal: dict) -> str:
-    """Return a premium-styled progress card for the given goal dict."""
     name     = goal.get("Name", "")
     target   = float(goal.get("Target", 0))
     saved    = float(goal.get("Saved", 0))
@@ -49,13 +45,11 @@ def format_goal_card(goal: dict) -> str:
     days   = _days_left(deadline)
     needed = _daily_needed(saved, target, deadline)
 
-    # Deadline line
     deadline_line = ""
     if deadline and deadline.strip():
         days_text     = f"({days} days left)" if days is not None else ""
         deadline_line = f"\n📅 *Deadline:* {deadline} {days_text}"
 
-    # On-track hint
     on_track = ""
     if saved >= target:
         on_track = "\n🏆 *Goal complete!* Time to make it happen!"
@@ -74,7 +68,6 @@ def format_goal_card(goal: dict) -> str:
 
 
 def format_goal_complete(goal: dict) -> str:
-    """Return a celebration message when a goal is fully funded."""
     name   = goal.get("Name", "")
     target = float(goal.get("Target", 0))
     return (
@@ -88,90 +81,86 @@ def format_goal_complete(goal: dict) -> str:
 
 
 def format_goals_list(active_goals: list, completed_goals: list) -> str:
-    """Format a detailed list of all active and completed goals with summaries."""
     lines = ["🎯 *Your Savings Goals*\n" + "─" * 32]
-    
+
     if not active_goals and not completed_goals:
         lines.append("No goals yet. Create one with:\n`/goal set <name> | <amount> | <deadline>`")
         return "\n".join(lines)
-    
+
     if active_goals:
         lines.append("✅ *Active Goals:*")
-        total_saved_active = 0
-        total_target_active = 0
-        
+        total_saved  = 0
+        total_target = 0
+
         for i, goal in enumerate(active_goals, 1):
-            name   = goal.get("Name", "")
-            target = float(goal.get("Target", 0))
-            saved  = float(goal.get("Saved", 0))
+            name     = goal.get("Name", "")
+            target   = float(goal.get("Target", 0))
+            saved    = float(goal.get("Saved", 0))
             deadline = goal.get("Deadline", "")
-            
-            total_saved_active += saved
-            total_target_active += target
-            
-            bar = make_progress_bar(saved, target, length=8)
-            days = _days_left(deadline)
+
+            total_saved  += saved
+            total_target += target
+
+            bar      = make_progress_bar(saved, target, length=8)
+            days     = _days_left(deadline)
             days_str = f" ({days}d left)" if days is not None else ""
-            
+
             lines.append(
                 f"{i}. *{name}*\n"
                 f"   {bar}\n"
                 f"   ₹{saved:,.0f} / ₹{target:,.0f} {days_str}"
             )
-        
-        lines.append(f"\n📊 Active Total: ₹{total_saved_active:,.0f} / ₹{total_target_active:,.0f}")
-    
+
+        lines.append(f"\n📊 Active Total: ₹{total_saved:,.0f} / ₹{total_target:,.0f}")
+
     if completed_goals:
         lines.append("\n✨ *Completed Goals:*")
         total_locked = 0
-        
+
         for i, goal in enumerate(completed_goals, 1):
             name   = goal.get("Name", "")
             amount = float(goal.get("Saved", 0))
             total_locked += amount
-            
             lines.append(f"{i}. 🔒 *{name}* — ₹{amount:,.0f} (locked)")
-        
+
         lines.append(f"\n🔐 Locked in Completed: ₹{total_locked:,.0f}")
-    
+
     lines.append("─" * 32)
     return "\n".join(lines)
 
 
 def format_goal_details(goal: dict) -> str:
-    """Format detailed view of a single goal."""
     name     = goal.get("Name", "Goal")
     target   = float(goal.get("Target", 0))
     saved    = float(goal.get("Saved", 0))
     deadline = goal.get("Deadline", "")
     created  = goal.get("Created", "")
     status   = goal.get("Status", "active").strip().lower()
-    
+
     bar    = make_progress_bar(saved, target)
     days   = _days_left(deadline)
     needed = _daily_needed(saved, target, deadline)
-    
-    # Status badge
+
     status_icon = "✅" if status == "active" else "✨" if status == "completed" else "🗑️"
-    
+
     lines = [
         f"{status_icon} *{name}*",
         f"{'━' * 32}",
         f"💰 *Saved:*    ₹{saved:,.2f} / ₹{target:,.2f}",
         f"📊 *Progress:* {bar}",
     ]
-    
+
     if deadline and deadline.strip():
         days_text = f"({days} days left)" if days is not None else ""
         lines.append(f"📅 *Deadline:* {deadline} {days_text}")
-    
+
     lines.append(f"📌 *Created:*   {created}")
-    
+
     if status == "completed":
         lines.append(f"\n🔒 *Status: Locked* — Funds held in this goal")
         lines.append(f"Use `/goal break {name}` to return ₹{saved:,.2f} to your balance")
     elif needed:
         lines.append(f"\n💡 *Need:*      {needed} to reach goal")
-    
+
     lines.append(f"{'━' * 32}")
     return "\n".join(lines)

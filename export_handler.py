@@ -1,23 +1,15 @@
 """
-Export handler — /export command
-Generates a premium PDF financial report from Google Sheets data.
+Export handler — /export command.
 
-Conversation flow:
-  /export
-    → SELECT_TYPE       (inline keyboard: All / Income / Expenses / Cancel)
-    → SELECT_RANGE      (inline keyboard: All Time / This Month / Last Month /
-                         This Year / Last Year / Custom / Back / Cancel)
-    → ENTER_START_DATE  (text input, only for Custom)
-    → ENTER_END_DATE    (text input, only for Custom)
-    → ENTER_PASSWORD    (text input — secure verification)
-    → generates PDF → sends document → cleans up
+Guides the user through a multi-step ConversationHandler to select
+transaction type, date range, and password, then generates a PDF
+financial report and sends it as a document.
 
 Security:
   - Export password stored as bcrypt hash in EXPORT_PASSWORD_HASH env var.
   - Falls back to BOT_PASSWORD (plaintext or SHA-256) if not set.
   - Password messages deleted immediately after reading.
-  - Max 5 wrong attempts, then 10-minute cooldown.
-  - Only authenticated users can start an export.
+  - Max 5 failed attempts triggers a 10-minute lockout.
 """
 
 import io
@@ -25,7 +17,7 @@ import os
 import hashlib
 import logging
 import asyncio
-from collections import defaultdict, Counter
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
@@ -62,16 +54,12 @@ _IST  = timezone(timedelta(hours=5, minutes=30))
 ZERO  = Decimal(0)
 
 # Display name on the cover page — change via env var REPORT_ACCOUNT_NAME
-ACCOUNT_NAME = os.getenv("REPORT_ACCOUNT_NAME", "Ashish Maurya")
+ACCOUNT_NAME = os.getenv("REPORT_ACCOUNT_NAME", "Your Name Here")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Conversation states  (10–14, avoid colliding with WAITING_PASSWORD = 1)
-# ─────────────────────────────────────────────────────────────────────────────
+
 (SELECT_TYPE, SELECT_RANGE, ENTER_START_DATE, ENTER_END_DATE, ENTER_PASSWORD) = range(10, 15)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Rate limiting
-# ─────────────────────────────────────────────────────────────────────────────
+
 _rate: dict[str, tuple[int, Optional[datetime]]] = {}
 MAX_ATTEMPTS = 5
 LOCKOUT_MINS = 10
@@ -113,9 +101,7 @@ def _record_failure(user_id: str):
 def _clear_rate(user_id: str):
     _rate.pop(user_id, None)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Keyboard helpers
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def _type_keyboard():
     return InlineKeyboardMarkup([
@@ -140,9 +126,7 @@ def _range_keyboard():
         ],
     ])
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Date range helpers
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def _date_range_for(key: str) -> tuple[Optional[date], Optional[date]]:
     today = datetime.now(_IST).date()
@@ -168,9 +152,7 @@ def _range_label(key: str, start: Optional[date], end: Optional[date]) -> str:
         return f"{base} ({start.strftime('%d-%m-%Y')} to {end.strftime('%d-%m-%Y')})"
     return base
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Transaction filtering
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def _filter_transactions(
     rows: list[dict],
@@ -194,9 +176,7 @@ def _filter_transactions(
         result.append(row)
     return result
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Font registration (Poppins from fonts/ subdirectory, fallback to Helvetica)
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 _fonts_registered = False
 
@@ -245,9 +225,7 @@ def _font(weight: str) -> str:
         return {"Regular": "Helvetica", "Medium": "Helvetica",
                 "Bold": "Helvetica-Bold"}.get(weight, "Helvetica")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Indian number formatting
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def inr(v) -> str:
     """₹1,23,456.78 — Indian digit grouping."""
@@ -265,9 +243,7 @@ def inr(v) -> str:
     suffix = "" if d == "00" else "." + d
     return f"{sign}₹{i}{suffix}"
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PDF layout primitives  (adapted from premium_report.py)
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 NAVY, GOLD, GREEN, RED = "#0B1426", "#B8892F", "#12805C", "#C2413B"
 INK, MUTED, LINE, SOFT = "#101828", "#667085", "#E4E7EC", "#F7F8FA"
@@ -431,9 +407,7 @@ def _donut(pairs, total_):
     )
     return _fig_to_image(fig, CW_PDF, 200)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Data helpers
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def _total(rs) -> Decimal:
     return sum((r["amt"] for r in rs), ZERO)
@@ -491,9 +465,7 @@ def _parse_rows(raw_rows: list[dict]) -> tuple[list[dict], list[dict]]:
 
     return valid, bad
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PDF builder
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> bytes:
     """
@@ -866,9 +838,7 @@ def generate_pdf(raw_rows: list[dict], txn_type: str, range_label_str: str) -> b
     doc.build(story)
     return buf.getvalue()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Telegram conversation handlers  (unchanged from previous version)
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 async def export_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)

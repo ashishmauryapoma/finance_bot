@@ -29,3 +29,8 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Generated reports (may contain personal financial data)
+*.pdf
+Finance_Report_*.pdf
+smoke_test_report.pdf

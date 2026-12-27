@@ -1,111 +1,120 @@
-# Telegram Finance Bot
+# Finance Assistant
 
-A personal finance tracking bot powered by **Google Gemini 4 Hydrogen** and Google Sheets.
-
-Send any natural-language transaction message and it gets parsed and stored automatically.
+A personal finance tracker built as a Telegram bot. Send a message describing what you spent or earned and the bot parses it, categorises it, and stores it in a Google Sheet — no forms, no manual data entry.
 
 ---
 
 ## Features
 
-- Natural-language transaction parsing (English + Hindi)
-- Expense & income tracking with automatic categorisation
-- Google Sheets storage with styled formatting
-- Monthly summaries, balance overview
-- Savings goal tracker (create, deposit, complete, break)
-- Password-protected access
-- Webhook and polling modes (deploy on Render or run locally)
+- **Natural-language transaction entry** — type "spent 350 on petrol" or "salary 45k mili" in English, Hindi, or Hinglish and the bot understands it
+- **AI-powered parsing** — uses the Groq API to extract amount, type (income/expense), and category from free-form text
+- **13 categories** — 7 expense (Food & Drinks, Transport, Housing & Utilities, Health, Shopping, Entertainment, Other) and 6 income (Salary, Business, Investment Returns, Pocket Money, Refunds & Cashback, Other Income)
+- **Google Sheets storage** — every transaction is written to a styled, auto-formatted spreadsheet; no separate database required
+- **All-time net balance** — instant `/balance` command showing total income minus total expenses
+- **Transaction history** — `/recent` shows the last 10 transactions
+- **Savings goals** — create named goals with targets and optional deadlines, deposit toward them, track progress with a visual bar; completed goals lock funds, broken goals refund them
+- **PDF export** — `/export` generates a multi-page PDF report with cover page, executive summary, income analysis, expense analysis, category breakdown, and full transaction history; password-protected with rate limiting
+- **Password-protected access** — the bot requires a password on first use; specific Telegram user IDs can be whitelisted to skip the prompt
+- **Webhook + polling** — runs in polling mode locally; serves a Flask health endpoint so Render keeps the service alive in production
 
 ---
 
-## Quick Start
+## How It Works
 
-### 1. Prerequisites
-
-- Python 3.11+
-- A Telegram bot token ([BotFather](https://t.me/BotFather))
-- A Google Gemini API key ([Google AI Studio](https://aistudio.google.com/app/apikey))
-- A Google Cloud service account with Sheets + Drive access (`credentials.json`)
-- A Google Spreadsheet (share it with the service account email)
-
-### 2. Install dependencies
-
-```bash
-pip install -r requirements.txt
+```
+User message (Telegram)
+        │
+        ▼
+  bot.py — authenticates user, routes message
+        │
+        ├─► If goal-related → detect_goal_deposit() [Groq API]
+        │         └─► add_to_goal() → logs "Goal Saving" expense
+        │
+        └─► Regular transaction → extract_transaction() [Groq API]
+                  └─► append_transaction() → Google Sheets row + styling
 ```
 
-### 3. Configure environment
-
-Copy `.env.example` to `.env` and fill in your values:
-
-```bash
-cp .env.example .env
+For `/export`:
+```
+/export → type selection → date range → password verification
+        → generate_pdf() [ReportLab + matplotlib] → PDF sent as document
 ```
 
-| Variable | Description |
+Goal deposits and refunds are logged as ordinary transactions (category "Goal Saving" / "Goal Refund") so the net balance calculation always stays correct — it is computed purely from the Transactions sheet.
+
+---
+
+## Technology Stack
+
+| Component | Library / Service |
 |---|---|
-| `TELEGRAM_BOT_TOKEN` | Your bot token from BotFather |
-| `BOT_PASSWORD` | Password to protect the bot |
-| `GEMINI_API_KEY` | Gemini API key from Google AI Studio |
-| `GEMINI_MODEL` | Model identifier (default: `gemini-4-hydrogen`) |
-| `GOOGLE_CREDENTIALS_PATH` | Path to `credentials.json` (default: `credentials.json`) |
-| `SPREADSHEET_ID` | ID from the Google Sheets URL |
-| `SHEET_NAME` | Worksheet name (default: `Transactions`) |
-| `WEBHOOK_URL` | Public HTTPS URL for webhook mode (leave blank for polling) |
-
-### 4. Run locally (polling mode)
-
-```bash
-python bot.py
-```
-
-### 5. Deploy to Render
-
-Push the repo to GitHub, create a new **Web Service** on Render, connect the repo, and set all environment variables in the Render dashboard. The `render.yaml` pre-fills the non-secret defaults.
+| Telegram bot framework | python-telegram-bot 21.6 |
+| AI parsing | Groq API (configurable model chain) |
+| Data storage | Google Sheets via gspread 6.1.2 |
+| Google authentication | google-auth 2.35.0 |
+| PDF generation | ReportLab + matplotlib |
+| Web server (health check) | Flask + Gunicorn |
+| Environment config | python-dotenv |
+| Export password hashing | bcrypt |
 
 ---
 
-## Example transactions
+## Project Structure
 
 ```
-Spent 250 on petrol today
-Bought groceries for 850 using UPI
-Received 15000 salary
-Paid 1200 electricity bill yesterday
-Got 2000 from Rahul for borrowed money
-Paid 300 for lunch and 100 for coffee
+finance_bot/
+├── bot.py                 # Entry point — Telegram handlers and Flask health server
+├── gemini_handler.py      # Groq AI integration — transaction and goal-deposit parsing
+├── sheets_handler.py      # Google Sheets reads/writes for Transactions and Goals sheets
+├── export_handler.py      # /export conversation handler and PDF builder
+├── analytics_handler.py   # Report aggregation and PNG chart generation (via subprocess)
+├── dashboard_worker.py    # Isolated matplotlib renderer invoked by analytics_handler
+├── goal_handler.py        # Pure formatting helpers for goal display messages
+├── auth.py                # Password verification and in-memory session management
+├── utils.py               # Formatting helpers for Telegram message replies
+├── download_fonts.py      # One-time utility to download Poppins fonts
+├── test_pdf_report.py     # Acceptance tests for the PDF export engine
+├── fonts/                 # Poppins TTF fonts for PDF generation
+│   ├── Poppins-Regular.ttf
+│   ├── Poppins-Medium.ttf
+│   └── Poppins-Bold.ttf
+├── requirements.txt
+├── Procfile               # Render/Heroku startup command
+├── render.yaml            # Render deployment configuration
+├── .env.example           # Environment variable template
+├── README.md
+└── SETUP.md
 ```
 
 ---
 
-## Commands
+## Screenshots
 
-| Command | Description |
-|---|---|
-| `/start` | Log in |
-| `/recent` | Last 10 transactions |
-| `/summary` | Monthly income/expense summary |
-| `/balance` | Net balance + goals breakdown |
-| `/goal` | List all goals |
-| `/goal set <name> \| <amount> \| <deadline>` | Create a goal |
-| `/goal add <name> <amount>` | Deposit toward a goal |
-| `/goal view <name>` | View goal details |
-| `/goal break <name>` | Delete goal and refund balance |
-| `/logout` | Log out |
-| `/help` | Help |
+> _Screenshots coming soon. Run the bot locally and add your own._
 
 ---
 
-## Migration from Groq
+## Deployment
 
-This project was migrated from Groq (llama-3.3-70b-versatile) to Google Gemini 4 Hydrogen in November 2026.
+The project is configured for [Render](https://render.com) as a free-tier web service.
 
-Changes:
-- `groq_handler.py` replaced by `gemini_handler.py`
-- `groq==0.13.1` replaced by `google-genai>=1.0.0` in `requirements.txt`
-- `GROQ_API_KEY` / `GROQ_MODEL` replaced by `GEMINI_API_KEY` / `GEMINI_MODEL`
-- All other files and the Google Sheets schema are unchanged
+The `Procfile` starts the bot with `python bot.py`. A lightweight Flask server runs in a background thread on `$PORT` so Render's health checks pass. The bot itself runs in long-polling mode.
+
+See [SETUP.md](SETUP.md) for full deployment instructions.
 
 ---
 
-OK Tested ✅
+## Security
+
+- All secrets (`TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`, `BOT_PASSWORD`, Google credentials) are read from environment variables and never hardcoded.
+- Google service account credentials are stored outside the repository and provided at runtime via `GOOGLE_CREDENTIALS_PATH` (file path or inline JSON).
+- The export PDF requires a separate password, stored as a bcrypt hash in `EXPORT_PASSWORD_HASH`. It falls back to `BOT_PASSWORD` if not set.
+- Password messages are deleted from the chat immediately after reading.
+- The bot enforces a 5-attempt / 10-minute lockout on failed export password attempts.
+- `.env` and `credentials.json` are listed in `.gitignore` and must never be committed.
+
+---
+
+## Author
+
+Built by Ashish Maurya.

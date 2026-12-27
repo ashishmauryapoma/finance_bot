@@ -1,7 +1,11 @@
 """
-Google Sheets handler — read and write financial transactions
-- Transactions sheet: styled table with bold headers, alternating row colors, borders
-- Summary sheet: auto-updated summary table with totals by category
+Google Sheets handler — all reads and writes for the Transactions and Goals sheets.
+
+Transactions sheet: styled table with deep-blue header, alternating row colors,
+green/red Amount text for income/expense.
+
+Goals sheet: separate "Goals" tab with purple header, tracks multiple named savings
+goals with status (active / completed / deleted).
 """
 
 import os
@@ -9,11 +13,9 @@ import logging
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 
-# IST = UTC+5:30
 _IST = timezone(timedelta(hours=5, minutes=30))
 
 import gspread
-from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 from dotenv import load_dotenv
 
@@ -28,22 +30,18 @@ SCOPES = [
 
 HEADERS = ["Date", "Timestamp", "Type", "Category", "Amount", "Note", "User"]
 
-HEADER_BG        = {"red": 0.157, "green": 0.306, "blue": 0.612}   # deep blue
-HEADER_FG        = {"red": 1.0,   "green": 1.0,   "blue": 1.0}     # white
-ROW_ALT_BG       = {"red": 0.906, "green": 0.925, "blue": 0.969}   # light blue-gray
-ROW_NORMAL_BG    = {"red": 1.0,   "green": 1.0,   "blue": 1.0}     # white
-INCOME_FG        = {"red": 0.106, "green": 0.533, "blue": 0.196}   # green
-EXPENSE_FG       = {"red": 0.741, "green": 0.149, "blue": 0.133}   # red
+HEADER_BG     = {"red": 0.157, "green": 0.306, "blue": 0.612}  # deep blue
+HEADER_FG     = {"red": 1.0,   "green": 1.0,   "blue": 1.0}
+ROW_ALT_BG    = {"red": 0.906, "green": 0.925, "blue": 0.969}  # light blue-gray
+ROW_NORMAL_BG = {"red": 1.0,   "green": 1.0,   "blue": 1.0}
+INCOME_FG     = {"red": 0.106, "green": 0.533, "blue": 0.196}  # green
+EXPENSE_FG    = {"red": 0.741, "green": 0.149, "blue": 0.133}  # red
 
 _client      = None
 _spreadsheet = None
-# NOTE: We intentionally do NOT cache worksheet objects (_txn_sheet / _goal_sheet).
-# Caching a gspread Worksheet only caches the Python object — subsequent calls to
-# ws.get_all_values() on the same object still go to the network, BUT the object's
-# internal row-count / meta state can lag behind actual sheet edits (including edits
-# made directly in the Google Sheets UI).  Fetching a fresh worksheet reference via
-# ss.worksheet() on every operation is cheap (single HTTP call) and guarantees we
-# always see the current sheet state.
+# Worksheet objects are intentionally not cached. A fresh reference is fetched on
+# every operation via ss.worksheet(), guaranteeing we always see the current sheet
+# state including edits made directly in the Sheets UI between bot calls.
 
 
 def _connect():
@@ -51,12 +49,12 @@ def _connect():
     if _spreadsheet:
         return _spreadsheet
 
-    creds_path      = os.getenv("GOOGLE_CREDENTIALS_PATH", "credentials.json")
-    spreadsheet_id  = os.getenv("SPREADSHEET_ID")
+    creds_path     = os.getenv("GOOGLE_CREDENTIALS_PATH", "credentials.json")
+    spreadsheet_id = os.getenv("SPREADSHEET_ID")
     if not spreadsheet_id:
         raise ValueError("SPREADSHEET_ID not set.")
 
-    # Support both a file path and inline JSON content in the env var
+    # GOOGLE_CREDENTIALS_PATH accepts either a file path or inline JSON content.
     if creds_path.strip().startswith("{"):
         import json
         creds = Credentials.from_service_account_info(
@@ -90,10 +88,7 @@ def _full_border(style="SOLID", width=1, color=None):
 
 def _cell_fmt(bg=None, fg=None, bold=False, h_align="LEFT", font_size=10):
     fmt = {
-        "textFormat": {
-            "bold": bold,
-            "fontSize": font_size,
-        },
+        "textFormat": {"bold": bold, "fontSize": font_size},
         "horizontalAlignment": h_align,
     }
     if bg:
@@ -147,18 +142,15 @@ def _freeze_request(sheet_id: int, rows: int = 1, cols: int = 0):
 
 def _get_txn_sheet():
     """
-    Always returns a fresh worksheet reference so every read reflects the
-    current state of the Google Sheet — including edits made directly in the
-    Sheets UI between bot calls.
-    One-time initialisation (headers + styling) is performed only when the
-    sheet's first row is empty or missing the expected headers.
+    Returns a fresh worksheet reference on every call so reads always reflect
+    the current sheet state, including edits made directly in the Sheets UI.
+    Initialises headers and styling on first use.
     """
     sheet_name = os.getenv("SHEET_NAME", "Transactions")
     ws = _get_or_create(sheet_name)
 
     existing = ws.row_values(1)
     if existing != HEADERS:
-        # Sheet is brand-new or headers were wiped — set them up once.
         if not existing:
             ws.insert_row(HEADERS, 1)
         else:
@@ -169,16 +161,15 @@ def _get_txn_sheet():
 
 
 def _apply_txn_header_style(ws):
-    """Bold colored header row + freeze + column widths + force text format on date/timestamp."""
+    """Apply deep-blue header styling, freeze row 1, set column widths, force text
+    format on Date and Timestamp columns so dd-mm-yyyy strings are never parsed as dates."""
     ss      = _connect()
     sid     = ws.id
-    col_pxs = [110, 130, 90, 140, 100, 220, 110]   # Date, Timestamp, Type, Category, Amount, Note, User
+    col_pxs = [110, 130, 90, 140, 100, 220, 110]  # Date Timestamp Type Category Amount Note User
 
     requests = [_freeze_request(sid, rows=1)]
     requests += [_col_width_request(sid, i, px) for i, px in enumerate(col_pxs)]
-    requests.append(_row_height_request(sid, 0, 1, 32))  # header row height
-
-    # Header cell formatting
+    requests.append(_row_height_request(sid, 0, 1, 32))
     requests.append({
         "repeatCell": {
             "range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1,
@@ -194,134 +185,104 @@ def _apply_txn_header_style(ws):
             "fields": "userEnteredFormat",
         }
     })
-
-    # Force Date column (A) to plain text format so dd-mm-yyyy stays as string
-    requests.append({
-        "repeatCell": {
-            "range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 1000,
-                      "startColumnIndex": 0, "endColumnIndex": 1},
-            "cell": {
-                "userEnteredFormat": {
-                    "numberFormat": {"type": "TEXT"}
-                }
-            },
-            "fields": "userEnteredFormat.numberFormat",
-        }
-    })
-
-    # Force Timestamp column (B, index 1) to plain text
-    requests.append({
-        "repeatCell": {
-            "range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 1000,
-                      "startColumnIndex": 1, "endColumnIndex": 2},
-            "cell": {
-                "userEnteredFormat": {
-                    "numberFormat": {"type": "TEXT"}
-                }
-            },
-            "fields": "userEnteredFormat.numberFormat",
-        }
-    })
+    # Force plain-text format on Date (col A) and Timestamp (col B)
+    for col in (0, 1):
+        requests.append({
+            "repeatCell": {
+                "range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 1000,
+                          "startColumnIndex": col, "endColumnIndex": col + 1},
+                "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
+                "fields": "userEnteredFormat.numberFormat",
+            }
+        })
 
     ss.batch_update({"requests": requests})
     logger.info("Transaction sheet header styled")
 
 
 def _style_new_row(ws, row_index: int, row_type: str):
-    """
-    Apply alternating background + income/expense color to a newly added data row.
-    row_index is 1-based (same as gspread row numbers).
-    """
-    ss  = _connect()
-    sid = ws.id
-    ri  = row_index - 1          # 0-based for API
-
-    bg  = ROW_ALT_BG if row_index % 2 == 0 else ROW_NORMAL_BG
+    """Apply alternating background + income/expense color to a newly added data row.
+    row_index is 1-based (same as gspread row numbers)."""
+    ss     = _connect()
+    sid    = ws.id
+    ri     = row_index - 1  # 0-based for the API
+    bg     = ROW_ALT_BG if row_index % 2 == 0 else ROW_NORMAL_BG
     amt_fg = INCOME_FG if row_type == "income" else EXPENSE_FG
 
-    # Entire row background
-    requests = [{
-        "repeatCell": {
-            "range": {"sheetId": sid, "startRowIndex": ri, "endRowIndex": ri + 1,
-                      "startColumnIndex": 0, "endColumnIndex": len(HEADERS)},
-            "cell": {
-                "userEnteredFormat": {
-                    **_cell_fmt(bg=bg, font_size=10),
-                    "borders": _full_border(),
-                }
-            },
-            "fields": "userEnteredFormat",
-        }
-    }]
-
-    # Amount column (index 4) gets colored text
-    requests.append({
-        "repeatCell": {
-            "range": {"sheetId": sid, "startRowIndex": ri, "endRowIndex": ri + 1,
-                      "startColumnIndex": 4, "endColumnIndex": 5},
-            "cell": {
-                "userEnteredFormat": {
-                    **_cell_fmt(bg=bg, fg=amt_fg, bold=True,
-                                h_align="RIGHT", font_size=10),
-                    "borders": _full_border(),
-                }
-            },
-            "fields": "userEnteredFormat",
-        }
-    })
-
+    requests = [
+        {
+            "repeatCell": {
+                "range": {"sheetId": sid, "startRowIndex": ri, "endRowIndex": ri + 1,
+                          "startColumnIndex": 0, "endColumnIndex": len(HEADERS)},
+                "cell": {
+                    "userEnteredFormat": {
+                        **_cell_fmt(bg=bg, font_size=10),
+                        "borders": _full_border(),
+                    }
+                },
+                "fields": "userEnteredFormat",
+            }
+        },
+        {
+            "repeatCell": {
+                "range": {"sheetId": sid, "startRowIndex": ri, "endRowIndex": ri + 1,
+                          "startColumnIndex": 4, "endColumnIndex": 5},
+                "cell": {
+                    "userEnteredFormat": {
+                        **_cell_fmt(bg=bg, fg=amt_fg, bold=True, h_align="RIGHT", font_size=10),
+                        "borders": _full_border(),
+                    }
+                },
+                "fields": "userEnteredFormat",
+            }
+        },
+    ]
     ss.batch_update({"requests": requests})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Goals sheet
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Transactions public API ───────────────────────────────────────────────────
 
 def append_transaction(row: dict):
-    """Append a transaction row and style it."""
-    ws = _get_txn_sheet()
-
+    """Append a transaction row to the Transactions sheet and apply row styling."""
+    ws      = _get_txn_sheet()
     now_ist = datetime.now(_IST)
 
-    # Safely parse amount — AI sometimes returns a string
     try:
         amount = float(str(row.get("amount", 0)).replace(",", "").strip())
     except (ValueError, TypeError):
         amount = 0.0
 
     values = [
-        row.get("date", now_ist.strftime("%d-%m-%Y")),
-        row.get("timestamp", now_ist.strftime("%I:%M:%S %p")),   # time only, 12-hr
-        row.get("type", "expense").strip().lower(),
-        row.get("category", "Other").strip(),
+        row.get("date",      now_ist.strftime("%d-%m-%Y")),
+        row.get("timestamp", now_ist.strftime("%I:%M:%S %p")),
+        row.get("type",      "expense").strip().lower(),
+        row.get("category",  "Other").strip(),
         round(amount, 2),
-        row.get("note", ""),
-        row.get("user", ""),
+        row.get("note",  ""),
+        row.get("user",  ""),
     ]
 
     ws.append_row(values, value_input_option="RAW")
 
-    # Re-fetch row count AFTER the append so the index is accurate.
+    # Re-fetch row count after the append so the index is accurate.
     all_values  = ws.get_all_values()
-    new_row_idx = len(all_values)          # 1-based
+    new_row_idx = len(all_values)
     _style_new_row(ws, new_row_idx, row.get("type", "expense"))
-
     logger.info(f"Transaction appended: {values}")
 
 
 def get_recent_transactions(user_id: str = None, limit: int = 10) -> list[dict]:
-    ws       = _get_txn_sheet()
+    ws         = _get_txn_sheet()
     all_values = ws.get_all_values()
     if len(all_values) < 2:
         return []
-    header   = all_values[0]
-    data     = all_values[1:]
-    records  = [dict(zip(header, row)) for row in data]
+    header  = all_values[0]
+    records = [dict(zip(header, row)) for row in all_values[1:]]
     return list(reversed(records))[:limit]
 
 
 def get_all_transactions() -> list[dict]:
-    """Return every transaction row as a list of dicts (oldest first)."""
+    """Return every transaction row as a list of dicts, oldest first."""
     ws         = _get_txn_sheet()
     all_values = ws.get_all_values()
     if len(all_values) < 2:
@@ -331,12 +292,13 @@ def get_all_transactions() -> list[dict]:
 
 
 def get_summary(user_id: str = None) -> dict:
-    ws          = _get_txn_sheet()
-    all_values  = ws.get_all_values()
-    cur_month   = datetime.now(_IST).strftime("%m-%Y")
+    """Return income/expense/category totals for the current calendar month."""
+    ws         = _get_txn_sheet()
+    all_values = ws.get_all_values()
+    cur_month  = datetime.now(_IST).strftime("%m-%Y")
 
     total_income = total_expense = 0.0
-    by_category  = defaultdict(float)
+    by_category: dict = defaultdict(float)
 
     if len(all_values) >= 2:
         header = [h.strip().lower() for h in all_values[0]]
@@ -371,18 +333,12 @@ def get_summary(user_id: str = None) -> dict:
         "total_income":  total_income,
         "total_expense": total_expense,
         "net":           total_income - total_expense,
-        "by_category":   dict(sorted(by_category.items(),
-                                     key=lambda x: x[1], reverse=True)),
+        "by_category":   dict(sorted(by_category.items(), key=lambda x: x[1], reverse=True)),
     }
 
 
 def get_balance(user_id: str = None) -> dict:
-    """
-    Return a running balance breakdown:
-    - All-time total income, total expense, net balance
-    - Current month income, expense, net
-    - Largest expense category this month
-    """
+    """Return all-time and current-month income/expense/net figures, plus top expense category."""
     ws         = _get_txn_sheet()
     all_values = ws.get_all_values()
     cur_month  = datetime.now(_IST).strftime("%m-%Y")
@@ -423,7 +379,7 @@ def get_balance(user_id: str = None) -> dict:
                     month_expense += amt
                     month_cats[cat] += amt
 
-    top_cat = max(month_cats, key=month_cats.get) if month_cats else "—"
+    top_cat     = max(month_cats, key=month_cats.get) if month_cats else "—"
     top_cat_amt = month_cats.get(top_cat, 0)
 
     return {
@@ -439,205 +395,156 @@ def get_balance(user_id: str = None) -> dict:
     }
 
 
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Goals sheet (Multiple Goals Support)
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Goals sheet ───────────────────────────────────────────────────────────────
 
 GOAL_HEADERS = ["Name", "Target", "Saved", "Deadline", "Created", "Status", "LastModified"]
 
-# Purple theme for Goals sheet
-_GOAL_HDR_BG = {"red": 0.494, "green": 0.239, "blue": 0.659}
+_GOAL_HDR_BG = {"red": 0.494, "green": 0.239, "blue": 0.659}  # purple
 _GOAL_HDR_FG = {"red": 1.0,   "green": 1.0,   "blue": 1.0}
 _GOAL_ROW_BG = {"red": 0.965, "green": 0.941, "blue": 0.984}  # light lavender
 
 
 def clear_goal_cache():
-    """No-op kept for backward compatibility. Caching is no longer used."""
+    """No-op — kept for backward compatibility. Caching is no longer used."""
     pass
 
 
 def _get_goal_sheet():
-    """
-    Always returns a fresh worksheet reference.  One-time initialisation
-    (headers + column migration) is only performed when needed.
-    """
+    """Returns a fresh Goals worksheet reference, initialising headers and migrating
+    any rows missing the LastModified column added in a later schema version."""
     ws = _get_or_create("Goals", rows=1000, cols=10)
 
     existing = ws.row_values(1)
-
-    # If sheet is empty or headers don't match, initialise with proper headers
     if not existing or existing != GOAL_HEADERS:
         ws.clear()
         ws.update("A1", [GOAL_HEADERS], value_input_option="RAW")
         _style_goal_header(ws)
     else:
         # Back-fill missing LastModified column for rows written by an older version
-        all_rows = ws.get_all_values()
-        if len(all_rows) > 1:
-            needs_update = False
-            for i, row in enumerate(all_rows[1:], start=2):
-                if len(row) < len(GOAL_HEADERS):
-                    created_timestamp = row[4] if len(row) > 4 else ""
-                    while len(row) < len(GOAL_HEADERS):
-                        row.append(created_timestamp if len(row) == 6 else "")
-                    ws.update(f"A{i}:G{i}", [row], value_input_option="RAW")
-                    needs_update = True
-            if needs_update:
-                _style_goal_header(ws)
+        all_rows     = ws.get_all_values()
+        needs_update = False
+        for i, row in enumerate(all_rows[1:], start=2):
+            if len(row) < len(GOAL_HEADERS):
+                created_ts = row[4] if len(row) > 4 else ""
+                while len(row) < len(GOAL_HEADERS):
+                    row.append(created_ts if len(row) == 6 else "")
+                ws.update(f"A{i}:G{i}", [row], value_input_option="RAW")
+                needs_update = True
+        if needs_update:
+            _style_goal_header(ws)
 
     return ws
 
 
 def _style_goal_header(ws):
-    """Apply purple header styling to all 7 columns of the Goals sheet."""
-    ss  = _connect()
-    sid = ws.id
-
-    # Column widths for all 7 columns: Name, Target, Saved, Deadline, Created, Status, LastModified
+    """Apply purple header styling to the Goals sheet."""
+    ss      = _connect()
+    sid     = ws.id
     col_pxs = [180, 110, 110, 120, 120, 100, 120]
 
-    requests = [
-        _freeze_request(sid, rows=1),
-    ]
-    
-    # Apply column widths for all 7 columns
+    requests = [_freeze_request(sid, rows=1)]
     requests += [_col_width_request(sid, i, px) for i, px in enumerate(col_pxs)]
-    
-    # Set header row height
     requests.append(_row_height_request(sid, 0, 1, 32))
-    
-    # Apply purple header styling to all 7 columns
     requests.append({
         "repeatCell": {
             "range": {
                 "sheetId": sid,
-                "startRowIndex": 0,
-                "endRowIndex": 1,
-                "startColumnIndex": 0,
-                "endColumnIndex": len(GOAL_HEADERS),
+                "startRowIndex": 0, "endRowIndex": 1,
+                "startColumnIndex": 0, "endColumnIndex": len(GOAL_HEADERS),
             },
             "cell": {
                 "userEnteredFormat": {
                     **_cell_fmt(bg=_GOAL_HDR_BG, fg=_GOAL_HDR_FG,
                                 bold=True, h_align="CENTER", font_size=11),
-                    "borders": _full_border(
-                        "SOLID", 2, {"red": 0.3, "green": 0.1, "blue": 0.5}
-                    ),
+                    "borders": _full_border("SOLID", 2,
+                                            {"red": 0.3, "green": 0.1, "blue": 0.5}),
                 }
             },
             "fields": "userEnteredFormat",
         }
     })
-    
     ss.batch_update({"requests": requests})
     logger.info("Goal sheet header styled")
 
 
 def _style_goal_data_rows(ws, start_row: int = 2, end_row: int = 3):
-    """
-    Style data rows of the Goals sheet with all 7 columns.
-    Apply alternating row background colors, bold right-aligned saved amounts, and borders.
-    """
+    """Apply lavender background and bold right-aligned Saved column to data rows."""
     ss  = _connect()
     sid = ws.id
 
-    # Apply base styling (background + borders) to all 7 columns
-    requests = [{
-        "repeatCell": {
-            "range": {
-                "sheetId": sid,
-                "startRowIndex": start_row - 1,
-                "endRowIndex": end_row,
-                "startColumnIndex": 0,
-                "endColumnIndex": len(GOAL_HEADERS),
-            },
-            "cell": {
-                "userEnteredFormat": {
-                    **_cell_fmt(bg=_GOAL_ROW_BG, font_size=10),
-                    "borders": _full_border(),
-                }
-            },
-            "fields": "userEnteredFormat",
-        }
-    }]
-    
-    # Apply special styling to Saved column (index 2): bold and right-aligned
-    requests.append({
-        "repeatCell": {
-            "range": {
-                "sheetId": sid,
-                "startRowIndex": start_row - 1,
-                "endRowIndex": end_row,
-                "startColumnIndex": 2,  # Saved column
-                "endColumnIndex": 3,
-            },
-            "cell": {
-                "userEnteredFormat": {
-                    **_cell_fmt(bg=_GOAL_ROW_BG, bold=True, h_align="RIGHT", font_size=10),
-                    "borders": _full_border(),
-                }
-            },
-            "fields": "userEnteredFormat",
-        }
-    })
-    
+    requests = [
+        {
+            "repeatCell": {
+                "range": {
+                    "sheetId": sid,
+                    "startRowIndex": start_row - 1, "endRowIndex": end_row,
+                    "startColumnIndex": 0, "endColumnIndex": len(GOAL_HEADERS),
+                },
+                "cell": {
+                    "userEnteredFormat": {
+                        **_cell_fmt(bg=_GOAL_ROW_BG, font_size=10),
+                        "borders": _full_border(),
+                    }
+                },
+                "fields": "userEnteredFormat",
+            }
+        },
+        {
+            "repeatCell": {
+                "range": {
+                    "sheetId": sid,
+                    "startRowIndex": start_row - 1, "endRowIndex": end_row,
+                    "startColumnIndex": 2, "endColumnIndex": 3,  # Saved column
+                },
+                "cell": {
+                    "userEnteredFormat": {
+                        **_cell_fmt(bg=_GOAL_ROW_BG, bold=True, h_align="RIGHT", font_size=10),
+                        "borders": _full_border(),
+                    }
+                },
+                "fields": "userEnteredFormat",
+            }
+        },
+    ]
     ss.batch_update({"requests": requests})
 
 
+# ── Goals public API ──────────────────────────────────────────────────────────
+
 def get_all_goals_multi(status_filter: str = None) -> list[dict]:
-    """
-    Get all goals from the Goals sheet.
-    status_filter: None (all), "active", "completed", "deleted"
-    Returns a list of goal dicts sorted by Created date (newest first).
-    Each dict has keys: Name, Target, Saved, Deadline, Created, Status, LastModified
-    """
+    """Return all goals sorted by Created date (newest first).
+    status_filter: None (all), 'active', 'completed', or 'deleted'."""
     ws   = _get_goal_sheet()
     rows = ws.get_all_values()
-    
+
     if len(rows) < 2:
         return []
-    
+
     goals = []
     for row in rows[1:]:
-        if not any(row):  # skip empty rows
+        if not any(row):
             continue
         if len(row) < len(GOAL_HEADERS):
             row = row + [""] * (len(GOAL_HEADERS) - len(row))
         goal = dict(zip(GOAL_HEADERS, row))
-        
-        if status_filter:
-            if goal.get("Status", "").strip().lower() != status_filter.lower():
-                continue
-        
+        if status_filter and goal.get("Status", "").strip().lower() != status_filter.lower():
+            continue
         goals.append(goal)
-    
-    # Sort by Created date (newest first)
+
     goals.sort(key=lambda g: g.get("Created", ""), reverse=True)
     return goals
 
 
 def get_all_goals(status_filter: str = None) -> list[dict]:
-    """
-    Get all goals from the Goals sheet.
-    Backward compatibility wrapper for get_all_goals_multi().
-    """
+    """Backward-compatibility wrapper for get_all_goals_multi."""
     return get_all_goals_multi(status_filter)
 
 
 def get_goal_by_name_multi(name: str) -> dict | None:
-    """
-    Get a specific goal by exact name (case-insensitive).
-    Excludes deleted goals from the search.
-    Returns goal dict with all 7 columns if found, None otherwise.
-    """
-    goals = get_all_goals_multi()
+    """Case-insensitive exact name lookup; excludes deleted goals."""
     name_lower = name.strip().lower()
-    for goal in goals:
-        status = goal.get("Status", "").strip().lower()
-        # Skip deleted goals
-        if status == "deleted":
+    for goal in get_all_goals_multi():
+        if goal.get("Status", "").strip().lower() == "deleted":
             continue
         if goal.get("Name", "").strip().lower() == name_lower:
             return goal
@@ -645,67 +552,42 @@ def get_goal_by_name_multi(name: str) -> dict | None:
 
 
 def get_goal_by_name(name: str) -> dict | None:
-    """Get a specific goal by name (case-insensitive). Returns None if not found."""
     return get_goal_by_name_multi(name)
 
 
 def validate_goal_uniqueness(name: str) -> bool:
-    """
-    Check if goal with given name already exists (case-insensitive).
-    Returns True if name is unique and can be used.
-    Returns False if name already exists.
-    """
+    """Return True if no non-deleted goal exists with this name."""
     return get_goal_by_name_multi(name) is None
 
 
 def find_similar_goals(goal_name: str, max_suggestions: int = 3) -> list[dict]:
-    """
-    Find goals with names similar to the given name (case-insensitive substring match).
-    Returns list of matching goals sorted by similarity.
-    Used for suggesting goals when exact match is not found.
-    """
+    """Fuzzy substring + SequenceMatcher search, used to suggest goal names on typos."""
     from difflib import SequenceMatcher
-    
+
     goal_name_lower = goal_name.strip().lower()
-    all_goals = get_all_goals()
-    
-    # Filter goals that match the search criteria
     matching = []
-    for goal in all_goals:
+    for goal in get_all_goals():
         name_lower = goal.get("Name", "").strip().lower()
-        status = goal.get("Status", "").strip().lower()
-        
-        # Only suggest active and completed goals (not deleted)
-        if status == "deleted":
+        if goal.get("Status", "").strip().lower() == "deleted":
             continue
-        
-        # Check if goal name contains search term or vice versa (substring match)
         if goal_name_lower in name_lower or name_lower in goal_name_lower:
-            similarity = SequenceMatcher(None, goal_name_lower, name_lower).ratio()
-            matching.append((goal, similarity))
-    
-    # Sort by similarity (highest first)
+            score = SequenceMatcher(None, goal_name_lower, name_lower).ratio()
+            matching.append((goal, score))
+
     matching.sort(key=lambda x: x[1], reverse=True)
-    
-    return [goal for goal, _ in matching[:max_suggestions]]
+    return [g for g, _ in matching[:max_suggestions]]
 
 
 def get_active_goals() -> list[dict]:
-    """Get all active (non-completed, non-deleted) goals."""
     return get_all_goals(status_filter="active")
 
 
 def get_completed_goals() -> list[dict]:
-    """Get all completed goals."""
     return get_all_goals(status_filter="completed")
 
 
 def create_goal(name: str, target: float, deadline: str = "") -> dict:
-    """
-    Create a new goal and append it to the Goals sheet.
-    Multiple goals are supported — no replacement.
-    Returns the newly created goal dict.
-    """
+    """Append a new goal row to the Goals sheet and return the created goal dict."""
     ws      = _get_goal_sheet()
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
 
@@ -721,8 +603,8 @@ def create_goal(name: str, target: float, deadline: str = "") -> dict:
 
     ws.append_row(row, value_input_option="RAW")
 
-    # Style the new row (re-fetch count after append)
-    all_rows = ws.get_all_values()
+    # Re-fetch count after append so the row index is accurate.
+    all_rows    = ws.get_all_values()
     new_row_idx = len(all_rows)
     _style_goal_data_rows(ws, start_row=new_row_idx, end_row=new_row_idx + 1)
 
@@ -731,40 +613,34 @@ def create_goal(name: str, target: float, deadline: str = "") -> dict:
 
 def add_to_goal(goal_name: str, amount: float, username: str = "goal") -> tuple[dict | None, bool]:
     """
-    Add amount toward a specific goal's Saved total (by goal name).
+    Deposit amount toward goal_name's Saved total.
 
-    - Only accepts deposits up to the remaining amount needed (target - saved).
-    - Logs every deposit as a 'Goal Saving' expense transaction.
-    - On completion, marks status as "completed".
+    - Caps the deposit at the remaining amount needed (target − saved).
+    - Logs every deposit as a 'Goal Saving' expense transaction so the net
+      balance calculation stays correct (balance is computed from transaction rows).
+    - Marks the goal as 'completed' when target is reached.
 
     Returns (updated_goal_dict, just_completed).
-    Returns (None, False) if goal not found or already completed.
+    Returns (None, False) if the goal is not found or is not active.
     """
     ws = _get_goal_sheet()
 
     goal = get_goal_by_name(goal_name)
-    if not goal:
-        return None, False
-
-    status = goal.get("Status", "").strip().lower()
-    if status != "active":
+    if not goal or goal.get("Status", "").strip().lower() != "active":
         return None, False
 
     prev_saved = float(goal.get("Saved", 0))
     target     = float(goal.get("Target", 0))
+    remaining  = round(target - prev_saved, 2)
+    deposit    = round(min(amount, remaining), 2)
+    new_saved  = round(prev_saved + deposit, 2)
 
-    # Cap the deposit at the remaining amount needed
-    remaining = round(target - prev_saved, 2)
-    deposit   = round(min(amount, remaining), 2)
-    new_saved = round(prev_saved + deposit, 2)
-
-    all_rows = ws.get_all_values()
+    # Locate the goal row (skip deleted rows to avoid matching a stale entry)
+    all_rows     = ws.get_all_values()
     goal_row_idx = None
-
-    for i, row in enumerate(all_rows[1:], start=2):  # start from row 2
+    for i, row in enumerate(all_rows[1:], start=2):
         if not row or not row[0]:
             continue
-        # Skip already-deleted rows so we match the active/completed row only
         if len(row) > 5 and row[5].strip().lower() == "deleted":
             continue
         if row[0].strip().lower() == goal_name.strip().lower():
@@ -774,19 +650,17 @@ def add_to_goal(goal_name: str, amount: float, username: str = "goal") -> tuple[
     if goal_row_idx is None:
         return None, False
 
-    # Update Saved amount
-    ws.update(f"C{goal_row_idx}", [[new_saved]], value_input_option="RAW")
-
-    # Update LastModified
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
-    ws.update(f"G{goal_row_idx}", [[now_ist]], value_input_option="RAW")
+    ws.update(f"C{goal_row_idx}", [[new_saved]], value_input_option="RAW")
+    ws.update(f"G{goal_row_idx}", [[now_ist]],   value_input_option="RAW")
 
     just_completed = new_saved >= target
     if just_completed:
         ws.update(f"F{goal_row_idx}", [["completed"]], value_input_option="RAW")
 
+    # Log the deposit as an expense so the net balance reflects it.
     now_ist_dt = datetime.now(_IST)
-    deposit_row = {
+    append_transaction({
         "date":      now_ist_dt.strftime("%d-%m-%Y"),
         "timestamp": now_ist_dt.strftime("%I:%M:%S %p"),
         "type":      "expense",
@@ -794,39 +668,33 @@ def add_to_goal(goal_name: str, amount: float, username: str = "goal") -> tuple[
         "amount":    deposit,
         "note":      f"Saved toward: {goal_name}",
         "user":      username,
-    }
-    append_transaction(deposit_row)
+    })
 
-    # Return updated goal dict
-    goal["Saved"] = str(new_saved)
+    goal["Saved"]        = str(new_saved)
+    goal["LastModified"] = now_ist
     if just_completed:
         goal["Status"] = "completed"
-    goal["LastModified"] = now_ist
 
     return goal, just_completed
 
 
 def break_goal(goal_name: str, username: str = "goal") -> bool:
     """
-    Delete/break a goal and refund any saved amount to net balance as 'Goal Refund' income.
-    Marks the goal row as "deleted" instead of removing it.
+    Mark goal_name as 'deleted' and refund any saved amount back to the
+    net balance as a 'Goal Refund' income transaction.
     """
-    ws = _get_goal_sheet()
-
+    ws   = _get_goal_sheet()
     goal = get_goal_by_name(goal_name)
     if not goal:
         return False
 
     saved = float(goal.get("Saved", 0))
 
-    # Find the goal row
-    all_rows = ws.get_all_values()
+    all_rows     = ws.get_all_values()
     goal_row_idx = None
-
     for i, row in enumerate(all_rows[1:], start=2):
         if not row or not row[0]:
             continue
-        # Skip already-deleted rows so we match the active/completed row only
         if len(row) > 5 and row[5].strip().lower() == "deleted":
             continue
         if row[0].strip().lower() == goal_name.strip().lower():
@@ -836,15 +704,13 @@ def break_goal(goal_name: str, username: str = "goal") -> bool:
     if goal_row_idx is None:
         return False
 
-    # Mark as deleted
     now_ist = datetime.now(_IST).strftime("%d-%m-%Y")
     ws.update(f"F{goal_row_idx}", [["deleted"]], value_input_option="RAW")
-    ws.update(f"G{goal_row_idx}", [[now_ist]], value_input_option="RAW")
+    ws.update(f"G{goal_row_idx}", [[now_ist]],   value_input_option="RAW")
 
-    # If amount was saved, log it as refund income
     if saved > 0:
         now_ist_dt = datetime.now(_IST)
-        refund_row = {
+        append_transaction({
             "date":      now_ist_dt.strftime("%d-%m-%Y"),
             "timestamp": now_ist_dt.strftime("%I:%M:%S %p"),
             "type":      "income",
@@ -852,7 +718,6 @@ def break_goal(goal_name: str, username: str = "goal") -> bool:
             "amount":    round(saved, 2),
             "note":      f"Broken goal: {goal_name} (amount returned to balance)",
             "user":      username,
-        }
-        append_transaction(refund_row)
+        })
 
     return True

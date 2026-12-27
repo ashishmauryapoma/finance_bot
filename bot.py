@@ -1,9 +1,21 @@
+"""
+bot.py — Application entry point.
+
+Builds the PTB Application, registers all Telegram handlers, and starts
+a lightweight Flask health-check server in a background thread (required
+for Render to consider the service alive). The bot itself runs in polling
+mode in the main thread.
+
+Run with:
+    python bot.py
+"""
+
 import os
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 
-from flask import Flask, request, jsonify
+from flask import Flask, jsonify
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import (
     Application,
@@ -21,7 +33,7 @@ from sheets_handler import (
     append_transaction, get_recent_transactions, get_all_transactions,
     get_balance,
     get_all_goals, get_goal_by_name, get_active_goals, get_completed_goals,
-    create_goal, add_to_goal, break_goal, find_similar_goals, clear_goal_cache,
+    create_goal, add_to_goal, break_goal, clear_goal_cache,
 )
 from auth import verify_password, is_authenticated, set_authenticated, is_authorized_user
 from utils import format_recent
@@ -81,23 +93,6 @@ def _format_saved(row: dict) -> str:
         f"{'─' * 28}"
     )
 
-async def register_commands(app: Application) -> None:
-    """Register bot commands with Telegram setMyCommands API."""
-    commands = [
-        BotCommand("start",        "Start bot & login"),
-        BotCommand("recent",       "Show last 10 transactions"),
-        BotCommand("balance",      "View net balance"),
-        BotCommand("goal",         "Manage savings goals"),
-        BotCommand("export",       "Export transactions as PDF"),
-        BotCommand("logout",       "Log out from bot"),
-        BotCommand("help",         "Show help & all available commands"),
-    ]
-    
-    try:
-        await app.bot.set_my_commands(commands)
-        logger.info(f"✅ Registered {len(commands)} bot commands")
-    except Exception as e:
-        logger.error(f"Failed to register commands: {e}", exc_info=True)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)
@@ -152,7 +147,7 @@ async def handle_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass  # ignore if already deleted or no permission
         await update.message.reply_text(
-            "🔓 *Access granted!* Welcome Ashish!.",
+            "🔓 *Access granted!* Welcome!",
             parse_mode="Markdown",
         )
         return ConversationHandler.END
@@ -355,7 +350,7 @@ async def unknown(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _goal_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show all goals (active and completed) with detailed breakdown."""
+    """Show all goals (active and completed)."""
     try:
         active_goals = get_active_goals()
         completed_goals = get_completed_goals()
@@ -368,15 +363,11 @@ async def _goal_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _goal_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Alias for _goal_status."""
     await _goal_status(update, context)
 
 
 async def _goal_set(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    /goal set <name> | <amount> | <deadline(optional)>
-    Create a new goal (no replacement, add to list).
-    """
+    """/goal set <name> | <amount> | <deadline(optional)>"""
     raw   = " ".join(context.args[1:]) if len(context.args) > 1 else ""
     parts = [p.strip() for p in raw.split("|")]
 
@@ -428,10 +419,7 @@ async def _goal_set(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _goal_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    /goal add <name> <amount>
-    Add money toward a specific goal.
-    """
+    """/goal add <name> <amount> — deposit toward a goal."""
     if len(context.args) < 3:
         await update.message.reply_text(
             "⚠️ *Usage:* `/goal add <goal_name> <amount>`\n"
@@ -521,10 +509,7 @@ async def _goal_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _goal_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    /goal view <name>
-    Show detailed view of a specific goal.
-    """
+    """/goal view <name>"""
     if len(context.args) < 2:
         await update.message.reply_text(
             "⚠️ *Usage:* `/goal view <goal_name>`\n"
@@ -553,7 +538,7 @@ async def _goal_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _goal_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle inline button callbacks for goal selection and confirmation."""
+    """Handle inline button callbacks for goal deposit selection and break confirmation."""
     query = update.callback_query
     await query.answer()
 
@@ -698,41 +683,26 @@ async def _goal_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 def _find_similar_goals(goal_name: str, max_suggestions: int = 3) -> list[dict]:
-    """
-    Find goals with names similar to the given name (case-insensitive substring match).
-    Returns list of matching goals sorted by name similarity.
-    """
+    """Fuzzy substring + SequenceMatcher search for goal name suggestions."""
     from difflib import SequenceMatcher
-    
+
     goal_name_lower = goal_name.strip().lower()
     all_goals = get_all_goals()
-    
-    # Filter goals that contain the search term or vice versa
+
     matching = []
     for goal in all_goals:
         name_lower = goal.get("Name", "").strip().lower()
-        status = goal.get("Status", "").strip().lower()
-        
-        # Only suggest active and completed goals (not deleted)
-        if status == "deleted":
+        if goal.get("Status", "").strip().lower() == "deleted":
             continue
-            
-        # Check if goal name contains search term or vice versa
         if goal_name_lower in name_lower or name_lower in goal_name_lower:
             matching.append((goal, SequenceMatcher(None, goal_name_lower, name_lower).ratio()))
-    
-    # Sort by similarity (highest first)
+
     matching.sort(key=lambda x: x[1], reverse=True)
-    
     return [goal for goal, _ in matching[:max_suggestions]]
 
 
 async def _goal_break(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    /goal break <name>
-    Parse entire text after "/goal break" as goal name (preserving spaces).
-    Ask confirmation before breaking a goal (active or completed).
-    """
+    """/goal break <name> — prompt for confirmation before deleting a goal."""
     if len(context.args) < 2:
         await update.message.reply_text(
             "⚠️ *Usage:* `/goal break <goal_name>`\n"
@@ -755,13 +725,11 @@ async def _goal_break(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         # Try exact match (case-insensitive)
         goal = get_goal_by_name(goal_name)
-        
+
         if goal:
             status = goal.get("Status", "").strip().lower()
-            
-            # Allow breaking both active and completed goals
-            saved = float(goal.get("Saved", 0))
-            
+            saved  = float(goal.get("Saved", 0))
+
             # Escape special characters in goal name for callback data
             encoded_goal_name = goal_name.replace(":", "\\:").replace("|", "\\|")
 
@@ -815,15 +783,7 @@ async def _goal_break(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def goal_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Route /goal subcommands:
-      /goal              → show list of all goals
-      /goal list         → alias for show
-      /goal set ...      → create new goal
-      /goal view <name>  → view specific goal
-      /goal add <name> <amt> → add savings to goal
-      /goal break <name> → delete/break goal
-    """
+    """Route /goal subcommands to the appropriate handler."""
     user_id = str(update.effective_user.id)
     if not is_authenticated(user_id):
         await update.message.reply_text("🔐 Please /start first.")
@@ -845,9 +805,6 @@ async def goal_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _goal_status(update, context)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Register handlers
-# ─────────────────────────────────────────────────────────────────────────────
 
 conv = ConversationHandler(
     entry_points=[
@@ -875,12 +832,6 @@ ptb_app.add_handler(CommandHandler("goal",    goal_router))
 ptb_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 ptb_app.add_handler(MessageHandler(filters.COMMAND, unknown))
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Event loop — shared for webhook mode
-# ─────────────────────────────────────────────────────────────────────────────
-# Health-check Flask app — runs in a background thread on PORT so Render
-# keeps the service alive. The bot itself runs via PTB polling in the main thread.
-# ─────────────────────────────────────────────────────────────────────────────
 
 import threading as _threading
 
@@ -888,7 +839,7 @@ flask_app = Flask(__name__)
 
 @flask_app.get("/")
 def health():
-    return jsonify({"status": "ok", "service": "telegram-finance-bot", "version": "groq-polling-v1"})
+    return jsonify({"status": "ok", "service": "telegram-finance-bot"})
 
 @flask_app.get("/set_webhook")
 def set_webhook():
@@ -925,9 +876,6 @@ _flask_thread.start()
 logger.info("Flask health thread started.")
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Main — PTB polling (blocking, runs in main thread)
-# ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     logger.info("Starting bot in polling mode...")

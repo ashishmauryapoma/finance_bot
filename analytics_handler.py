@@ -1,10 +1,10 @@
 """
-analytics_handler.py — Financial report builder.
+Financial report builder.
 
 Pure-Python data aggregation (no pandas/numpy) to stay within Render's
-512 MB free-tier memory limit.  PNG generation is delegated to
+512 MB free-tier memory limit. PNG generation is delegated to
 dashboard_worker.py via subprocess so a crash there never kills the
-gunicorn worker.
+main process.
 """
 
 import io
@@ -20,10 +20,6 @@ logger = logging.getLogger(__name__)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────────────────────────────────────
 
 def _inr(amount: float) -> str:
     if amount >= 1_00_000:
@@ -43,10 +39,6 @@ def _parse_date(s: str):
     except (ValueError, AttributeError):
         return None
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Date ranges
-# ─────────────────────────────────────────────────────────────────────────────
 
 def _week_range():
     today = _ist_today()
@@ -75,16 +67,12 @@ def _year_range(year: int):
     return date(year, 1, 1), date(year, 12, 31)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Pure-Python aggregation  (replaces pandas entirely)
-# ─────────────────────────────────────────────────────────────────────────────
-
 def _aggregate(raw_rows: list, start: date, end: date) -> dict:
-    income = 0.0
+    income  = 0.0
     expense = 0.0
-    by_cat: dict[str, float] = defaultdict(float)
+    by_cat:  dict[str, float] = defaultdict(float)
     by_date: dict[str, float] = defaultdict(float)
-    count = 0
+    count   = 0
 
     for row in raw_rows:
         d = _parse_date(str(row.get("Date", "")))
@@ -96,14 +84,14 @@ def _aggregate(raw_rows: list, start: date, end: date) -> dict:
             continue
         if amt <= 0:
             continue
-        t = str(row.get("Type", "expense")).strip().lower()
+        t   = str(row.get("Type", "expense")).strip().lower()
         cat = str(row.get("Category", "Other")).strip() or "Other"
         count += 1
         if t == "income":
             income += amt
         else:
             expense += amt
-            by_cat[cat] += amt
+            by_cat[cat]           += amt
             by_date[d.isoformat()] += amt
 
     return {
@@ -116,11 +104,8 @@ def _aggregate(raw_rows: list, start: date, end: date) -> dict:
     }
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Subprocess PNG renderer
-# ─────────────────────────────────────────────────────────────────────────────
-
 def _render_dashboard(payload: dict) -> io.BytesIO:
+    """Invoke dashboard_worker.py as a subprocess, passing payload as JSON on stdin."""
     worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard_worker.py")
     data   = json.dumps(payload, default=str).encode("utf-8")
 
@@ -134,7 +119,6 @@ def _render_dashboard(payload: dict) -> io.BytesIO:
     if result.returncode != 0:
         err = result.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"dashboard_worker failed (exit {result.returncode}): {err}")
-
     if not result.stdout:
         raise RuntimeError("dashboard_worker produced no output")
 
@@ -142,10 +126,6 @@ def _render_dashboard(payload: dict) -> io.BytesIO:
     buf.seek(0)
     return buf
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Public report builders
-# ─────────────────────────────────────────────────────────────────────────────
 
 def build_weekly_report(raw_rows: list) -> dict:
     start, end = _week_range()
@@ -242,8 +222,8 @@ def build_monthly_report(raw_rows: list, year: int, month: int) -> dict:
 
 
 def build_yearly_report(raw_rows: list, year: int) -> dict:
-    start, end   = _year_range(year)
-    ps,    pe    = _year_range(year - 1)
+    start, end = _year_range(year)
+    ps,    pe  = _year_range(year - 1)
     cur  = _aggregate(raw_rows, start, end)
     prev = _aggregate(raw_rows, ps, pe)
 
@@ -288,15 +268,8 @@ def build_yearly_report(raw_rows: list, year: int) -> dict:
     return {"text": text, "dashboard": dashboard}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Transaction history helpers
-# ─────────────────────────────────────────────────────────────────────────────
-
 def build_transactions_image(raw_rows: list, year: int, month: int) -> io.BytesIO:
-    """
-    Build a transactions dashboard image for the given month.
-    Returns a BytesIO PNG, or raises on failure.
-    """
+    """Build a transactions dashboard PNG for the given month."""
     start, end  = _month_range(year, month)
     month_label = start.strftime("%B %Y")
 
@@ -318,16 +291,15 @@ def build_transactions_image(raw_rows: list, year: int, month: int) -> io.BytesI
         })
 
     rows.sort(key=lambda r: r["date"], reverse=True)
-
     income  = sum(r["amount"] for r in rows if r["type"] == "income")
     expense = sum(r["amount"] for r in rows if r["type"] != "income")
 
-    by_cat: dict[str, float] = defaultdict(float)
+    by_cat:  dict[str, float] = defaultdict(float)
     by_date: dict[str, float] = defaultdict(float)
     for r in rows:
         if r["type"] != "income":
-            by_cat[r["category"]] += r["amount"]
-            by_date[r["date"]]    += r["amount"]
+            by_cat[r["category"]]  += r["amount"]
+            by_date[r["date"]]     += r["amount"]
 
     return _render_dashboard({
         "mode":        "transactions",
@@ -340,11 +312,12 @@ def build_transactions_image(raw_rows: list, year: int, month: int) -> io.BytesI
         "count":       len(rows),
         "by_category": dict(sorted(by_cat.items(), key=lambda x: x[1], reverse=True)),
         "by_date":     dict(by_date),
-        "rows":        rows[:40],   # top 40 for the table
+        "rows":        rows[:40],
     })
 
 
 def build_transactions_text(raw_rows: list, year: int, month: int) -> list:
+    """Return transaction data for the given month as a list of Telegram message chunks."""
     start, end  = _month_range(year, month)
     month_label = start.strftime("%B %Y")
 
@@ -369,9 +342,9 @@ def build_transactions_text(raw_rows: list, year: int, month: int) -> list:
         return [f"📭 No transactions found for *{month_label}*."]
 
     rows.sort(key=lambda r: r["date"], reverse=True)
-    income  = sum(r["amount"] for r in rows if r["type"] == "income")
-    expense = sum(r["amount"] for r in rows if r["type"] != "income")
-    net     = income - expense
+    income   = sum(r["amount"] for r in rows if r["type"] == "income")
+    expense  = sum(r["amount"] for r in rows if r["type"] != "income")
+    net      = income - expense
     net_icon = "🟢" if net >= 0 else "🔴"
 
     header = (
@@ -392,6 +365,7 @@ def build_transactions_text(raw_rows: list, year: int, month: int) -> list:
             f"   📅 {r['date'].strftime('%d %b')}  📝 {note}"
         )
 
+    # Split into chunks under 4000 chars (Telegram message limit)
     messages, current = [], header
     for line in lines:
         chunk = line + "\n\n"
@@ -406,6 +380,7 @@ def build_transactions_text(raw_rows: list, year: int, month: int) -> list:
 
 
 def build_transactions_csv(raw_rows: list, year: int, month: int):
+    """Return (BytesIO, filename) for a CSV export of the given month, or (None, '')."""
     start, end = _month_range(year, month)
     rows = []
     for row in raw_rows:
@@ -429,10 +404,8 @@ def build_transactions_csv(raw_rows: list, year: int, month: int):
 
     rows.sort(key=lambda r: r["date"], reverse=True)
     buf = io.BytesIO()
-    header_line = "date,type,category,amount,note\n"
-    buf.write(header_line.encode())
+    buf.write(b"date,type,category,amount,note\n")
     for r in rows:
-        line = f"{r['date']},{r['type']},{r['category']},{r['amount']},\"{r['note']}\"\n"
-        buf.write(line.encode())
+        buf.write(f"{r['date']},{r['type']},{r['category']},{r['amount']},\"{r['note']}\"\n".encode())
     buf.seek(0)
     return buf, f"transactions_{year}_{month:02d}.csv"

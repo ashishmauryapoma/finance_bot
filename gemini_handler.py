@@ -1,6 +1,6 @@
 """
 AI handler — extract structured transaction data from natural language.
-Uses Groq API (primary: llama-3.3-70b-versatile, fallback: llama3-8b-8192).
+Uses the Groq API with a configurable model chain (see GROQ_MODEL / GROQ_FALLBACK_MODEL).
 """
 
 import os
@@ -14,9 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Category lists
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Category lists ────────────────────────────────────────────────────────────
 
 EXPENSE_CATEGORIES = [
     "Food & Drinks",       # groceries, eating out, chai, snacks, milk, vegetables
@@ -37,9 +35,7 @@ INCOME_CATEGORIES = [
     "Other Income",        # gifts, lottery, government benefits, misc
 ]
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Prompts
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Prompts ───────────────────────────────────────────────────────────────────
 
 _EXPENSE_LIST = "\n".join(f"  - {c}" for c in EXPENSE_CATEGORIES)
 _INCOME_LIST  = "\n".join(f"  - {c}" for c in INCOME_CATEGORIES)
@@ -122,9 +118,7 @@ Rules:
 - If no amount mentioned, return null for amount.
 - Respond ONLY with valid JSON. No markdown, no explanation."""
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Groq client (lazy singleton)
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Groq client (lazy singleton) ─────────────────────────────────────────────
 
 _client: Groq | None = None
 
@@ -141,8 +135,8 @@ def _get_client() -> Groq:
 
 def _get_model_chain() -> list[str]:
     """
-    Returns the ordered list of Groq models to try, primary first.
-    GROQ_MODEL env var overrides the primary.
+    Return the ordered list of Groq models to try, primary first.
+    GROQ_MODEL overrides the primary.
     GROQ_FALLBACK_MODEL can be a comma-separated full chain override.
     """
     chain_env = os.getenv("GROQ_FALLBACK_MODEL", "").strip()
@@ -167,9 +161,7 @@ def _get_model_chain() -> list[str]:
     return chain
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Category validator
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Category validator ────────────────────────────────────────────────────────
 
 def _validate_category(txn_type: str, category: str) -> str:
     cat_lower  = category.strip().lower()
@@ -186,9 +178,7 @@ def _validate_category(txn_type: str, category: str) -> str:
     return "Other" if txn_type == "expense" else "Other Income"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Retry / model-chain helper
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Retry / model-chain helper ────────────────────────────────────────────────
 
 def _is_retryable(exc: Exception) -> bool:
     msg = str(exc).lower()
@@ -230,9 +220,7 @@ def _call_with_chain(fn, *args, **kwargs):
     raise last_exc
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# JSON parser — strips accidental markdown fences
-# ─────────────────────────────────────────────────────────────────────────────
+# ── JSON parser ───────────────────────────────────────────────────────────────
 
 def _parse_json_response(raw: str) -> dict:
     text = raw.strip()
@@ -243,9 +231,7 @@ def _parse_json_response(raw: str) -> dict:
     return json.loads(text)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Public async API
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Public async API ─────────────────────────────────────────────────────────
 
 async def detect_goal_deposit(text: str) -> dict | None:
     """

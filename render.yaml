@@ -9,11 +9,11 @@ services:
         sync: false
       - key: BOT_PASSWORD
         sync: false
-      - key: GEMINI_API_KEY
+      - key: GROQ_API_KEY
         sync: false
-      - key: GEMINI_MODEL
+      - key: GROQ_MODEL
         sync: false
-      - key: GEMINI_FALLBACK_MODEL
+      - key: GROQ_FALLBACK_MODEL
         sync: false
       - key: SPREADSHEET_ID
         sync: false
@@ -28,4 +28,4 @@ services:
       - key: EXPORT_PASSWORD_HASH
         sync: false
       - key: REPORT_ACCOUNT_NAME
-        value: Ashish Maurya
+        value: Your Name Here
