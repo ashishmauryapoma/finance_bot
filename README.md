@@ -88,10 +88,10 @@ finance_bot/
 
 ---
 
-## Project Overview
+## Screenshots
 
-**Finance Assistant**
-![](assets/screenshots/finance-assistant-bot.png)
+![Finance Assistant Bot](assests/screenshots/finance-assistant-bot.png)
+
 ---
 
 ## Deployment
