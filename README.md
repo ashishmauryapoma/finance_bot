@@ -88,10 +88,10 @@ finance_bot/
 
 ---
 
-## Screenshots
+## Project Overview
 
-> _Screenshots coming soon. Run the bot locally and add your own._
-
+**Finance Assistant**
+![](assets/screenshots/finance-assistant-bot.png)
 ---
 
 ## Deployment
