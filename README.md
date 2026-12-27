@@ -90,7 +90,7 @@ finance_bot/
 
 ## Screenshots
 
-![Finance Assistant Bot](assests/screenshots/finance-assistant-bot.png)
+![Finance Assistant Bot](assets/screenshots/finance-assistant-bot.png)
 
 ---
 
