@@ -1,5 +1,7 @@
 # Finance Assistant
 
+![Finance Assistant Bot](assets/screenshots/finance-assistant-bot.png)
+
 A personal finance tracker built as a Telegram bot. Send a message describing what you spent or earned and the bot parses it, categorises it, and stores it in a Google Sheet — no forms, no manual data entry.
 
 ---
@@ -85,12 +87,6 @@ finance_bot/
 ├── README.md
 └── SETUP.md
 ```
-
----
-
-## Screenshots
-
-![Finance Assistant Bot](assets/screenshots/finance-assistant-bot.png)
 
 ---
 
