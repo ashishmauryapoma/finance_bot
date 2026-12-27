@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: telegram-finance-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: BOT_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: GEMINI_FALLBACK_MODEL
+        sync: false
+      - key: SPREADSHEET_ID
+        sync: false
+      - key: SHEET_NAME
+        value: Transactions
+      - key: GOOGLE_CREDENTIALS_PATH
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false
+      - key: AUTHORIZED_USER_IDS
+        sync: false
+      - key: EXPORT_PASSWORD_HASH
+        sync: false
+      - key: REPORT_ACCOUNT_NAME
+        value: Ashish Maurya
